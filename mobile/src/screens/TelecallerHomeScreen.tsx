@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router';
 import { ConstructionCard } from '../components/construction';
 import { useMemo } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { DailyQuoteCard, PipelineCard, RemindersCard } from '../components/dashboard-cards';
 import { HeroButton, heroStyles, HomeHero, SectionHead, Tile } from '../components/home-hero';
 import { PeriodReportCard } from '../components/period-report-card';
@@ -75,6 +76,15 @@ export function TelecallerHomeScreen() {
           ))}
         </>
       )}
+      {/* The leads I handed to sales: who has them and how they're going. */}
+      <Pressable testID="go-handed-over" onPress={() => router.push('/handed-over')} style={({ pressed }) => [styles.link, pressed && styles.pressed]} accessibilityRole="button">
+        <Ionicons name="send" size={20} color={colors.blue} />
+        <View style={styles.flex}>
+          <Text style={styles.linkTitle}>Handed over</Text>
+          <Text style={styles.linkDetail}>Leads you handed to sales, by salesperson</Text>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color={colors.ink3} />
+      </Pressable>
       {data?.construction && <ConstructionCard data={data.construction} title="My open leads by construction stage" />}
       {pipeline && <PipelineCard title="My pipeline" subtitle={summary.data ? `${summary.data.openLeads} open of ${summary.data.totalLeads} leads · tap a stage to see its leads` : undefined} rows={pipeline} />}
     </ScrollView>
@@ -84,4 +94,9 @@ export function TelecallerHomeScreen() {
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.surface },
   pad: { paddingHorizontal: 12, paddingTop: 8 },
+  flex: { flex: 1 },
+  pressed: { opacity: 0.85 },
+  link: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, backgroundColor: colors.card, borderRadius: 14, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 14, marginHorizontal: 12, marginTop: 12 },
+  linkTitle: { fontSize: 16, fontWeight: '700', color: colors.ink },
+  linkDetail: { fontSize: 13, color: colors.ink3, marginTop: 1 },
 });

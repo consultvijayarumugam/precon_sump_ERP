@@ -2714,7 +2714,8 @@ describe('Auth and RBAC (e2e)', () => {
         call({ durationSeconds: 0 }), // today, not answered
         call({ startedAt: weekCall.toISOString(), durationSeconds: 200 }),
         call({ startedAt: monthCall.toISOString(), durationSeconds: 400 }),
-        call({ startedAt: new Date(p.monthStart.getTime() - 86_400_000).toISOString(), durationSeconds: 800 }), // last month
+        // Last month, and before this week too (on the 1st, the week can start in last month).
+        call({ startedAt: new Date(Math.min(p.monthStart.getTime(), p.weekStart.getTime()) - 86_400_000).toISOString(), durationSeconds: 800 }),
       ]).expect(200);
 
       const after = await talk();
@@ -3273,6 +3274,326 @@ describe('Auth and RBAC (e2e)', () => {
       // Running it again changes nothing.
       await db.$executeRawUnsafe(doBlock);
       expect(await db.leadActivity.count({ where: { leadId: lead.id } })).toBe(historyBefore + 1);
+    });
+  });
+
+  describe('Handed over by me (telecaller view) and admin lead export', () => {
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const http = () => request(app.getHttpServer());
+    const created: string[] = [];
+    async function prisma() {
+      const { PrismaService } = await import('./../src/prisma/prisma.service.js');
+      return app.get(PrismaService);
+    }
+    const tokens = async () => ({
+      admin: (await login('admin@precon.local')).body.accessToken as string,
+      tara: (await login('telecaller@precon.local')).body.accessToken as string,
+      tele2: (await login('telecaller2@precon.local')).body.accessToken as string,
+      sales: (await login('sales@precon.local')).body.accessToken as string,
+    });
+    type View = {
+      total: number;
+      telecaller: { id: string } | null;
+      items: { id: string; name: string; assignedTo: { id: string }; latestRemark: { text: string } | null; daysSinceHandover: number; touched: boolean; nextFollowUpAt: string | null }[];
+      salespeople: { id: string | null; fullName: string; total: number; won: number; lost: number; untouched: number; open: number }[];
+    };
+    const view = async (token: string, q = '') => (await http().get(`/api/v1/handovers${q}`).set(as(token)).expect(200)).body as View;
+
+    beforeAll(async () => {
+      await (await prisma()).lead.deleteMany({ where: { phone: { startsWith: '+9190000990' } } });
+    });
+    afterAll(async () => {
+      const db = await prisma();
+      await db.lead.deleteMany({ where: { id: { in: created } } });
+      await db.userAuditEvent.deleteMany({ where: { action: 'LEADS_EXPORTED', message: { contains: 'E2E' } } });
+    });
+
+    async function handed(admin: string, tara: string, phone: string, name: string, salesUserId: string) {
+      const db = await prisma();
+      const taraUser = await db.user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } });
+      const lead = (await http().post('/api/v1/leads').set(as(admin)).send({ phone, name, source: 'META', assignedToId: taraUser.id }).expect(201)).body;
+      created.push(lead.id);
+      await http().post(`/api/v1/leads/${lead.id}/qualify`).set(as(tara)).send({ productInterest: 'SUMP', sumpSizeLitres: 5000, salesUserId }).expect(200);
+      return lead.id as string;
+    }
+
+    it('a telecaller lists every lead she handed to sales, by salesperson, with a summary; never other telecallers\'', async () => {
+      const db = await prisma();
+      const { admin, tara, tele2, sales } = await tokens();
+      const suresh = await db.user.findUniqueOrThrow({ where: { email: 'sales@precon.local' } });
+      const priya = await db.user.findUniqueOrThrow({ where: { email: 'sales2@precon.local' } });
+      const taraUser = await db.user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } });
+      const a = await handed(admin, tara, '9000099001', 'E2E Handed A', suresh.id);
+      const b = await handed(admin, tara, '9000099002', 'E2E Handed B', suresh.id);
+      const c = await handed(admin, tara, '9000099003', 'E2E Handed C', priya.id);
+
+      // Suresh works A (a note) and wins B; nobody touches C.
+      await http().post(`/api/v1/leads/${a}/notes`).set(as(sales)).send({ body: 'E2E visited site, wants quote' }).expect(201);
+      const won = (await http().get('/api/v1/pipeline-stages').set(as(admin)).expect(200)).body.find((s: { key: string }) => s.key === 'WON');
+      await http().patch(`/api/v1/leads/${b}`).set(as(sales)).send({ stageId: won.id }).expect(200);
+
+      const mine = await view(tara, '?search=E2E%20Handed');
+      expect(mine.telecaller?.id).toBe(taraUser.id);
+      expect(mine.total).toBe(3);
+      const row = mine.items.find((i) => i.id === a)!;
+      expect(row).toMatchObject({ assignedTo: { id: suresh.id }, latestRemark: { text: 'E2E visited site, wants quote' }, daysSinceHandover: 0, touched: true });
+      expect(mine.items.find((i) => i.id === c)).toMatchObject({ touched: false, latestRemark: null });
+      const s = mine.salespeople.find((p) => p.id === suresh.id)!;
+      expect(s).toMatchObject({ total: 2, won: 1, open: 1, untouched: 0 });
+      expect(mine.salespeople.find((p) => p.id === priya.id)).toMatchObject({ total: 1, untouched: 1 });
+
+      // Filter by salesperson: rows narrow, the per-salesperson counts don't.
+      const sureshOnly = await view(tara, `?search=E2E%20Handed&salespersonId=${suresh.id}`);
+      expect(sureshOnly.items.map((i) => i.id).sort()).toEqual([a, b].sort());
+      expect(sureshOnly.salespeople.map((p) => p.total).sort()).toEqual([1, 2]);
+      // Combined with the lead status filter and a handover-date range.
+      expect((await view(tara, `?search=E2E%20Handed&salespersonId=${suresh.id}&stageId=${won.id}`)).items.map((i) => i.id)).toEqual([b]);
+      expect((await view(tara, '?search=E2E%20Handed&from=2000-01-01&to=2000-01-31')).total).toBe(0);
+
+      // Another telecaller sees none of them, and can't ask for Tara's.
+      expect((await view(tele2, '?search=E2E%20Handed')).total).toBe(0);
+      await http().get(`/api/v1/handovers?telecallerId=${taraUser.id}`).set(as(tele2)).expect(403);
+      // Sales has no such view.
+      await http().get('/api/v1/handovers').set(as(sales)).expect(403);
+
+      // The admin sees any telecaller's, and who has handed leads over.
+      expect((await view(admin, `?telecallerId=${taraUser.id}&search=E2E%20Handed`)).total).toBe(3);
+      const who = (await http().get('/api/v1/handovers/telecallers').set(as(admin)).expect(200)).body as { id: string; handedOver: number }[];
+      expect(who.find((w) => w.id === taraUser.id)!.handedOver).toBeGreaterThanOrEqual(3);
+      await http().get('/api/v1/handovers/telecallers').set(as(tara)).expect(403);
+
+      // Opening one still works, and the after-handover edit rule is unchanged: no status change.
+      await http().get(`/api/v1/leads/${a}`).set(as(tara)).expect(200);
+      await http().get(`/api/v1/leads/${a}/notes`).set(as(tara)).expect(200);
+      await http().get(`/api/v1/leads/${a}/calls`).set(as(tara)).expect(200);
+      await http().patch(`/api/v1/leads/${a}`).set(as(tara)).send({ stageId: won.id }).expect(403);
+    });
+
+    it('admin exports the filtered list or ticked rows as Excel or CSV; phones stay text; every export is logged', async () => {
+      const db = await prisma();
+      const { admin, sales, tara } = await tokens();
+      const suresh = await db.user.findUniqueOrThrow({ where: { email: 'sales@precon.local' } });
+      const a = await handed(admin, tara, '9000099011', 'E2E Export A', suresh.id);
+      await handed(admin, tara, '9000099012', 'E2E Export B', suresh.id);
+      await http().post(`/api/v1/leads/${a}/notes`).set(as(sales)).send({ body: 'E2E first remark' }).expect(201);
+      await http().post(`/api/v1/leads/${a}/calls`).set(as(sales)).send({ outcome: 'INTERESTED', note: 'E2E call remark' }).expect(201);
+
+      // Only admins (leads.export).
+      await http().post('/api/v1/lead-exports').set(as(sales)).send({ format: 'csv' }).expect(403);
+      await http().post('/api/v1/lead-exports').set(as(tara)).send({ format: 'csv' }).expect(403);
+      const cols = (await http().get('/api/v1/lead-exports/columns').set(as(admin)).expect(200)).body;
+      expect(cols.columns.filter((c: { default: boolean }) => c.default)).toHaveLength(20);
+
+      // (a) Everything matching the current filters, as CSV.
+      const before = await db.userAuditEvent.count({ where: { action: 'LEADS_EXPORTED' } });
+      const csv = await http().post('/api/v1/lead-exports').set(as(admin)).send({ format: 'csv', search: 'E2E Export' }).buffer(true).parse((res, cb) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => (data += c));
+        res.on('end', () => cb(null, data));
+      }).expect(200);
+      expect(csv.headers['content-type']).toMatch(/text\/csv/);
+      expect(csv.headers['x-export-rows']).toBe('2');
+      const text = csv.body as string;
+      expect(text.split('\r\n')[0]).toBe('﻿Name,Phone,City,Product,Sump size (litres),Source,Lead status,Construction stage,Telecaller,Salesperson,Handed over on,Created on,Last call,Last call outcome,Next follow-up,Latest remark,All remarks,Calls,Voice notes,Won/lost on');
+      expect(text).toContain('"=""+919000099011"""');
+      expect(text).toContain('Tara Telecaller,Suresh Sales');
+      expect(text).toMatch(/Call \(Interested\): E2E call remark/);
+      expect(text).toMatch(/E2E first remark[^\r]*\n[^\r]*E2E call remark/); // all remarks, oldest first, one per line
+
+      // (b) Only the ticked rows, as Excel, with chosen columns.
+      const xlsx = await http().post('/api/v1/lead-exports').set(as(admin)).send({ format: 'xlsx', ids: [a], columns: ['phone', 'name', 'callCount'] }).buffer(true).parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      }).expect(200);
+      expect(xlsx.headers['content-disposition']).toMatch(/attachment; filename="precon-leads-.*-1\.xlsx"/);
+      const ExcelJS = (await import('exceljs')).default;
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsx.body);
+      const ws = wb.getWorksheet('Leads')!;
+      expect(ws.getRow(1).values).toEqual([undefined, 'Name', 'Phone', 'Calls']);
+      expect(ws.getRow(2).values).toEqual([undefined, 'E2E Export A', '+919000099011', 1]);
+
+      // Bad input is refused.
+      await http().post('/api/v1/lead-exports').set(as(admin)).send({ format: 'pdf' }).expect(400);
+      await http().post('/api/v1/lead-exports').set(as(admin)).send({ format: 'csv', columns: ['password'] }).expect(400);
+      await http().post('/api/v1/lead-exports').set(as(admin)).send({ format: 'csv', search: 'no such lead E2E zzz' }).expect(400);
+
+      // Logged in the admin's account history: who, when, filters, rows.
+      const adminUser = await db.user.findUniqueOrThrow({ where: { email: 'admin@precon.local' } });
+      const events = await db.userAuditEvent.findMany({ where: { action: 'LEADS_EXPORTED', createdAt: { gte: new Date(Date.now() - 60_000) } }, orderBy: { createdAt: 'asc' } });
+      expect(await db.userAuditEvent.count({ where: { action: 'LEADS_EXPORTED' } })).toBe(before + 2);
+      expect(events.at(-2)).toMatchObject({ actorId: adminUser.id, targetUserId: adminUser.id, message: 'Exported 2 leads as CSV (filtered list)', details: { rows: 2, format: 'csv', mode: 'filters', filters: { search: 'E2E Export' } } });
+      expect(events.at(-1)).toMatchObject({ message: 'Exported 1 lead as Excel (ticked rows)', details: { rows: 1, mode: 'selected', columns: ['name', 'phone', 'callCount'] } });
+      const hist = (await http().get(`/api/v1/users/${adminUser.id}/history`).set(as(admin)).expect(200)).body as { action: string }[];
+      expect(hist[0].action).toBe('LEADS_EXPORTED');
+      // Tidy: these test events shouldn't stay in the admin's history.
+      await db.userAuditEvent.deleteMany({ where: { id: { in: events.slice(-2).map((e) => e.id) } } });
+    });
+  });
+
+  describe('After-call update sheet and phone voice-note uploads', () => {
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const http = () => request(app.getHttpServer());
+    const created: string[] = [];
+    let dir: string;
+    const savedDir = process.env.VOICE_NOTE_DIR;
+    let seq = 0;
+    async function prisma() {
+      const { PrismaService } = await import('./../src/prisma/prisma.service.js');
+      return app.get(PrismaService);
+    }
+    const tokens = async () => ({
+      admin: (await login('admin@precon.local')).body.accessToken as string,
+      tara: (await login('telecaller@precon.local')).body.accessToken as string,
+      sales: (await login('sales@precon.local')).body.accessToken as string,
+    });
+    type Stage = { id: string; key: string; name: string; isActive: boolean; kind: string };
+    const stagesOf = async (admin: string) => {
+      const list = (await http().get('/api/v1/pipeline-stages').set(as(admin)).expect(200)).body as Stage[];
+      const construction = (await http().get('/api/v1/construction-stages').set(as(admin)).expect(200)).body.stages as { id: string; key: string; name: string }[];
+      return { status: Object.fromEntries(list.map((x) => [x.key, x])), construction: Object.fromEntries(construction.map((x) => [x.key, x])), list };
+    };
+
+    beforeAll(async () => {
+      await (await prisma()).lead.deleteMany({ where: { phone: { startsWith: '+9190000993' } } });
+      const { mkdtempSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const path = await import('node:path');
+      dir = mkdtempSync(path.join(tmpdir(), 'e2e-voice2-'));
+      process.env.VOICE_NOTE_DIR = dir;
+    });
+    afterAll(async () => {
+      const db = await prisma();
+      await db.deviceCall.deleteMany({ where: { deviceCallId: { startsWith: 'e2e-acu-' } } });
+      await db.lead.deleteMany({ where: { id: { in: created } } });
+      const { rmSync } = await import('node:fs');
+      rmSync(dir, { recursive: true, force: true });
+      if (savedDir === undefined) delete process.env.VOICE_NOTE_DIR;
+      else process.env.VOICE_NOTE_DIR = savedDir;
+    });
+
+    async function taraLead(phone: string, name: string) {
+      const db = await prisma();
+      const { admin } = await tokens();
+      const tara = await db.user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } });
+      const lead = (await http().post('/api/v1/leads').set(as(admin)).send({ phone, name, source: 'META', assignedToId: tara.id }).expect(201)).body;
+      created.push(lead.id);
+      return lead.id as string;
+    }
+
+    it('a real 2-minute phone recording (AAC .m4a, ~0.5 MB) uploads as the app sends it, with the field names and type it uses', async () => {
+      const { tara } = await tokens();
+      const { readFileSync } = await import('node:fs');
+      const path = await import('node:path');
+      const audio = readFileSync(path.join(process.cwd(), 'test', 'fixtures', 'two-min-voice-note.m4a'));
+      expect(audio.length).toBeGreaterThan(400_000);
+      expect(audio.length).toBeLessThan(3 * 1024 * 1024);
+      const leadId = await taraLead('9000099301', 'E2E Voice Two Min');
+      // The app's multipart: durationMs first, then "audio" named voice-note.m4a as audio/mp4.
+      const saved = await http().post(`/api/v1/leads/${leadId}/voice-notes`).set(as(tara)).field('durationMs', '120000')
+        .attach('audio', audio, { filename: 'voice-note.m4a', contentType: 'audio/mp4' }).expect(201);
+      expect(saved.body).toMatchObject({ durationMs: 120000, mimeType: 'audio/mp4', sizeBytes: audio.length });
+      // Too large is a clear 413 the app can show, not a dropped connection.
+      const big = await http().post(`/api/v1/leads/${leadId}/voice-notes`).set(as(tara)).field('durationMs', '120000')
+        .attach('audio', Buffer.concat([audio.subarray(0, 32), Buffer.alloc(3 * 1024 * 1024 + 10, 1)]), { filename: 'voice-note.m4a', contentType: 'audio/mp4' }).expect(413);
+      expect(big.body.message).toMatch(/too large/);
+    });
+
+    it('one Save writes outcome, lead status, construction stage, callback and note together, all in the history; the lists and counts follow at once', async () => {
+      const db = await prisma();
+      const { admin, tara } = await tokens();
+      const { status, construction } = await stagesOf(admin);
+      const leadId = await taraLead('9000099302', 'E2E After Call');
+      const middle = Object.values(status).find((x) => x.kind === 'MIDDLE' && x.isActive && x.key !== 'CONTACTED')!;
+      const placedAt = new Date(Date.now() - 90_000);
+      const callback = new Date(Date.now() + 86_400_000);
+
+      // The phone tapped Call: until an outcome is saved, the worklist marks it.
+      await http().post(`/api/v1/leads/${leadId}/call-attempts`).set(as(tara)).expect(201);
+      const card = async () => ((await http().get('/api/v1/dashboards/telecaller').set(as(tara)).expect(200)).body.items as { id: string; callNotUpdatedAt: string | null }[]).find((i) => i.id === leadId)!;
+      expect((await card()).callNotUpdatedAt).not.toBeNull();
+
+      const res = await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({
+        outcome: 'CALL_BACK',
+        note: 'E2E foundation done, call Friday',
+        nextCallbackAt: callback.toISOString(),
+        stageId: middle.id,
+        constructionStageId: construction.foundation.id,
+        placedAt: placedAt.toISOString(),
+      }).expect(200);
+      expect(res.body).toMatchObject({ outcome: 'CALL_BACK', stage: middle.name, constructionStage: 'Foundation', callMatched: false });
+
+      const lead = await db.lead.findUniqueOrThrow({ where: { id: leadId }, include: { followUps: true } });
+      const taraUser = await db.user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } });
+      expect(lead).toMatchObject({ stageId: middle.id, constructionStageId: construction.foundation.id, assignedToId: taraUser.id }); // never reassigned
+      expect(lead.followUps.filter((f) => !f.completedAt).map((f) => f.scheduledAt.toISOString())).toEqual([callback.toISOString()]);
+      const log = await db.callLog.findFirstOrThrow({ where: { leadId } });
+      expect(log).toMatchObject({ outcome: 'CALL_BACK', note: 'E2E foundation done, call Friday', placedAt });
+      const history = (await http().get(`/api/v1/leads/${leadId}/history`).set(as(admin)).expect(200)).body as { type: string; message: string }[];
+      const messages = history.map((h) => h.message);
+      expect(messages).toEqual(expect.arrayContaining([
+        expect.stringMatching(/^Call: Call back · E2E foundation done, call Friday · next callback /),
+        `Stage: New → ${middle.name}`,
+        'Construction stage: Not known → Foundation',
+      ]));
+
+      // Marker gone; the list filters and counts already show the new labels.
+      expect((await card()).callNotUpdatedAt).toBeNull();
+      const byStatus = (await http().get(`/api/v1/leads?stageId=${middle.id}&search=E2E%20After%20Call`).set(as(tara)).expect(200)).body;
+      expect(byStatus.items.map((i: { id: string }) => i.id)).toEqual([leadId]);
+      const byConstruction = (await http().get(`/api/v1/leads?constructionStageId=${construction.foundation.id}&search=E2E%20After%20Call`).set(as(tara)).expect(200)).body;
+      expect(byConstruction.total).toBe(1);
+      const counts = (await http().get('/api/v1/leads/stage-counts?search=E2E%20After%20Call').set(as(tara)).expect(200)).body;
+      expect(counts.stages).toEqual([{ stageId: middle.id, count: 1 }]);
+      expect(counts.construction).toEqual([{ constructionStageId: construction.foundation.id, count: 1 }]);
+
+      // The phone's record of the call, synced after the save, attaches to this outcome (with its duration).
+      await http().post('/api/v1/device-calls/sync').set(as(tara)).send({
+        calls: [{ deviceCallId: `e2e-acu-${++seq}`, phone: '+919000099302', direction: 'OUTGOING', startedAt: new Date(placedAt.getTime() + 8_000).toISOString(), durationSeconds: 95 }],
+      }).expect(200);
+      const calls = (await http().get(`/api/v1/leads/${leadId}/calls`).set(as(tara)).expect(200)).body;
+      expect(calls[0]).toMatchObject({ outcome: 'CALL_BACK', syncedCall: { direction: 'OUTGOING', durationSeconds: 95 } });
+    });
+
+    it('a call already synced attaches at save time; a closing outcome makes it Lost; the first call moves New on when no status is picked', async () => {
+      const db = await prisma();
+      const { tara } = await tokens();
+      const leadId = await taraLead('9000099303', 'E2E After Call Two');
+      const placedAt = new Date(Date.now() - 60_000);
+      await http().post('/api/v1/device-calls/sync').set(as(tara)).send({
+        calls: [{ deviceCallId: `e2e-acu-${++seq}`, phone: '+919000099303', direction: 'OUTGOING', startedAt: new Date(placedAt.getTime() + 5_000).toISOString(), durationSeconds: 42 }],
+      }).expect(200);
+      const first = (await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'NO_ANSWER', placedAt: placedAt.toISOString() }).expect(200)).body;
+      expect(first).toMatchObject({ callMatched: true, status: 'CONTACTED' }); // first-call rule, nothing picked
+      const log = await db.callLog.findFirstOrThrow({ where: { leadId }, include: { syncedCall: true } });
+      expect(log.syncedCall?.durationSeconds).toBe(42);
+
+      const lost = (await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'NOT_INTERESTED' }).expect(200)).body;
+      expect(lost.status).toBe('LOST');
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'WRONG_NUMBER', nextCallbackAt: new Date(Date.now() + 3_600_000).toISOString() }).expect(400);
+    });
+
+    it("after handover the telecaller can log a call but not change the lead's labels; validation is strict", async () => {
+      const db = await prisma();
+      const { admin, tara, sales } = await tokens();
+      const { status, construction } = await stagesOf(admin);
+      const leadId = await taraLead('9000099304', 'E2E After Call Three');
+      const suresh = await db.user.findUniqueOrThrow({ where: { email: 'sales@precon.local' } });
+      await http().post(`/api/v1/leads/${leadId}/qualify`).set(as(tara)).send({ productInterest: 'SUMP', salesUserId: suresh.id }).expect(200);
+
+      const refused = await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'CALL_BACK', constructionStageId: construction.roof.id }).expect(403);
+      expect(refused.body.message).toMatch(/only they or an admin can change its status or construction stage/);
+      expect(await db.callLog.count({ where: { leadId } })).toBe(0); // nothing half-saved
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'CALL_BACK', note: 'E2E checked in' }).expect(200);
+      // The salesperson who has it can change both; it stays his.
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(sales)).send({ outcome: 'INTERESTED', stageId: status.QUOTED.id, constructionStageId: null }).expect(200);
+      expect(await db.lead.findUniqueOrThrow({ where: { id: leadId } })).toMatchObject({ assignedToId: suresh.id, stageId: status.QUOTED.id, constructionStageId: null });
+
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(sales)).send({ outcome: 'MAYBE' }).expect(400);
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(sales)).send({ outcome: 'BUSY', stageId: 'not-a-uuid' }).expect(400);
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(sales)).send({ outcome: 'BUSY', stageId: '00000000-0000-4000-8000-000000000000' }).expect(400);
     });
   });
 });

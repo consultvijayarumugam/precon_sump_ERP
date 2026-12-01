@@ -114,6 +114,30 @@ export async function apiBlob(path: string): Promise<Blob> {
   return response.blob();
 }
 
+/** POST a JSON body and save the file the server sends back (e.g. a lead export). */
+export async function apiDownloadPost(path: string, body: unknown, fallbackName: string): Promise<void> {
+  const token = getToken();
+  const response = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    const message = Array.isArray(err.message) ? err.message.join(", ") : err.message;
+    throw new ApiError(response.status, message ?? response.statusText);
+  }
+  const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await response.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** GET a file with the user's token and save it in the browser. */
 export async function apiDownload(path: string, fallbackName: string): Promise<void> {
   const token = getToken();

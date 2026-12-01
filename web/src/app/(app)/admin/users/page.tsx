@@ -409,6 +409,7 @@ const AUDIT_TONE: Record<UserAuditEvent["action"], "green" | "neutral" | "amber"
   REACTIVATED: "green",
   LEADS_REASSIGNED: "blue",
   DELETED: "red",
+  LEADS_EXPORTED: "neutral",
 };
 const AUDIT_WORD: Record<UserAuditEvent["action"], string> = {
   CREATED: "Created",
@@ -417,6 +418,7 @@ const AUDIT_WORD: Record<UserAuditEvent["action"], string> = {
   REACTIVATED: "Reactivated",
   LEADS_REASSIGNED: "Leads",
   DELETED: "Deleted",
+  LEADS_EXPORTED: "Export",
 };
 
 function AuditList({ events, showName }: { events: UserAuditEvent[]; showName?: boolean }) {

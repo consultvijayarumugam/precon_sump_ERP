@@ -21,8 +21,26 @@ import { WhatsAppButton } from "@/components/whatsapp-button";
 import { formatDate, formatDateTime, LeadListItem, productInterestLabel, SOURCE_LABELS, TAGS } from "@/lib/crm";
 import { leadLabel } from "@/lib/phone";
 
+/** Ticked rows (admin export). Kept by the page, so ticks survive paging. */
+export interface RowSelection {
+  ids: Set<string>;
+  toggle: (id: string) => void;
+  setMany: (ids: string[], on: boolean) => void;
+}
+
 /** Lead list used by the Leads and Won pages. `variant="won"` shows the close date. */
-export function LeadsTable({ leads, variant = "all", onChanged }: { leads: LeadListItem[]; variant?: "all" | "won"; onChanged?: () => void }) {
+export function LeadsTable({
+  leads,
+  variant = "all",
+  onChanged,
+  selection,
+}: {
+  leads: LeadListItem[];
+  variant?: "all" | "won";
+  onChanged?: () => void;
+  /** Show a tick box on each row (admin export). */
+  selection?: RowSelection;
+}) {
   const { can } = useAuth();
   // Everyone sees who has each lead (admins every owner, telecallers who has the leads
   // they handed over, salespeople their own), and a lead with nobody on it stands out.
@@ -43,6 +61,15 @@ export function LeadsTable({ leads, variant = "all", onChanged }: { leads: LeadL
           return (
             <li key={lead.id} className={`${panelClass} p-4 ${overdue ? "border-red-200 dark:border-red-900" : ""}`}>
               <div className="flex flex-wrap items-center gap-2">
+                {selection && (
+                  <input
+                    type="checkbox"
+                    className="size-5"
+                    checked={selection.ids.has(lead.id)}
+                    onChange={() => selection.toggle(lead.id)}
+                    aria-label={`Tick ${leadLabel(lead)} for export`}
+                  />
+                )}
                 <Link href={`/leads/${lead.id}`} className="text-base font-semibold text-brand-700 dark:text-brand-300">
                   {leadLabel(lead)}
                 </Link>
@@ -74,6 +101,17 @@ export function LeadsTable({ leads, variant = "all", onChanged }: { leads: LeadL
       <table className={tableClass}>
         <thead className={theadClass}>
           <tr>
+            {selection && (
+              <th className={`${thClass} w-10`}>
+                <input
+                  type="checkbox"
+                  className="size-4"
+                  checked={leads.every((l) => selection.ids.has(l.id))}
+                  onChange={(e) => selection.setMany(leads.map((l) => l.id), e.target.checked)}
+                  aria-label="Tick every lead on this page"
+                />
+              </th>
+            )}
             <th className={thClass}>Name</th>
             <th className={thClass}>Phone</th>
             <th className={thClass}>Product</th>
@@ -89,6 +127,17 @@ export function LeadsTable({ leads, variant = "all", onChanged }: { leads: LeadL
             const overdue = lead.nextFollowUpAt && new Date(lead.nextFollowUpAt).getTime() < now;
             return (
               <tr key={lead.id} className={overdue ? overdueRowClass : ""}>
+                {selection && (
+                  <td className={tdClass}>
+                    <input
+                      type="checkbox"
+                      className="size-4"
+                      checked={selection.ids.has(lead.id)}
+                      onChange={() => selection.toggle(lead.id)}
+                      aria-label={`Tick ${leadLabel(lead)} for export`}
+                    />
+                  </td>
+                )}
                 <td className={tdClass}>
                   <Link href={`/leads/${lead.id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-300">
                     {leadLabel(lead)}

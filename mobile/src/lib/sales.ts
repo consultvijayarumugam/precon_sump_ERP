@@ -19,6 +19,8 @@ export interface SalesLead {
   closedAt: string | null;
   qualifiedBy: { id: string; fullName: string } | null;
   nextFollowUp: { id: string; scheduledAt: string; note: string | null } | null;
+  /** You tapped Call and saved no outcome after it (skipped the after-call sheet). */
+  callNotUpdatedAt?: string | null;
 }
 
 /** One "I'm at site" GPS reading on a lead. */

@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../access-control/authenticated-user.js';
 import { PERMISSIONS } from '../access-control/permission-catalog.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import { phoneSearchKey } from '../intake/intake-parsing.js';
 import { businessDayRange } from '../intake/lead-assignment.service.js';
 
 /**
@@ -81,5 +82,20 @@ export function dayRangeFilter(from?: string, to?: string): { gte?: Date; lt?: D
   return {
     gte: from ? businessDayRange(from).start : undefined,
     lt: to ? businessDayRange(to).end : undefined,
+  };
+}
+
+/** The lists' search box: name, phone (typed any way) or city. Empty = no filter. */
+export function leadSearchWhere(search?: string): Prisma.LeadWhereInput {
+  if (!search) return {};
+  const key = phoneSearchKey(search);
+  return {
+    OR: [
+      { name: { contains: search, mode: 'insensitive' } },
+      { phone: { contains: search.replace(/[\s\-]/g, '') } },
+      // A number typed any way ("+91 97910 06137") finds it however it was stored: match on the last 10 digits.
+      ...(key ? [{ phone: { contains: key } }] : []),
+      { city: { contains: search, mode: 'insensitive' } },
+    ],
   };
 }

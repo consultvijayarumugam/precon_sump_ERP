@@ -1,6 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiError, fetchMe, logout, request, RequestOptions, User } from './api';
 import { clearToken, getApiUrl, getToken } from './storage';
+import { uploadFile, type UploadOptions } from './upload';
 
 type SessionState =
   | { status: 'loading' }
@@ -16,6 +17,8 @@ interface SessionValue {
   retry: () => Promise<void>;
   /** Calls the API as the logged-in user; a rejected token signs them out. */
   api: <T>(path: string, options?: RequestOptions) => Promise<T>;
+  /** Uploads a file (multipart, over XMLHttpRequest) as the logged-in user; a rejected token signs them out. */
+  upload: <T>(path: string, options: Omit<UploadOptions, 'token'>) => Promise<T>;
   /** The login header, for things that fetch by themselves (the voice note player). */
   authHeaders: () => Record<string, string>;
 }
@@ -77,11 +80,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [token, apiUrl],
   );
 
+  const upload = useCallback(
+    async <T,>(path: string, options: Omit<UploadOptions, 'token'>) => {
+      if (!token || !apiUrl) throw new ApiError(401, 'Please log in again.', { kind: 'signed_out' });
+      try {
+        return await uploadFile<T>(apiUrl, path, { ...options, token });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          await clearToken();
+          setState({ status: 'out', apiUrl, notice: 'Your session has ended. Please log in again.' });
+        }
+        throw err;
+      }
+    },
+    [token, apiUrl],
+  );
+
   const authHeaders = useCallback((): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {}), [token]);
 
   const value = useMemo<SessionValue>(
-    () => ({ state, signedIn: (session) => setState({ status: 'in', ...session }), signOut, retry: restore, api, authHeaders }),
-    [state, signOut, restore, api, authHeaders],
+    () => ({ state, signedIn: (session) => setState({ status: 'in', ...session }), signOut, retry: restore, api, upload, authHeaders }),
+    [state, signOut, restore, api, upload, authHeaders],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

@@ -23,6 +23,7 @@ export const PERMISSIONS = {
   LEADS_WRITE: 'leads.write',
   LEADS_QUICK_ADD: 'leads.quick_add',
   LEADS_IMPORT: 'leads.import',
+  LEADS_EXPORT: 'leads.export',
   LEADS_QUALIFY: 'leads.qualify',
   LEADS_ASSIGN: 'leads.assign',
   LEADS_AUDIT: 'leads.audit',
@@ -139,6 +140,12 @@ export const PERMISSION_DEFINITIONS: {
     module: 'crm',
     description:
       'Import leads from a spreadsheet (Import leads page) and choose which telecallers share that upload. Admin and sales have it; grant it to a telecaller to let them import',
+  },
+  {
+    key: PERMISSIONS.LEADS_EXPORT,
+    module: 'crm',
+    description:
+      'Download leads as Excel or CSV from the Leads list (the current filters or ticked rows, chosen columns). Every export is logged in the account history',
   },
   {
     key: PERMISSIONS.LEADS_QUALIFY,

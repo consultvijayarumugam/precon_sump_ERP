@@ -10,6 +10,7 @@ import { NotificationBell } from '../../screens/NotificationsScreen';
 import { useUser } from '../../session';
 import { colors } from '../../theme';
 import { IncomingCallPrompts } from '../../components/incoming-call-prompt';
+import { AfterCallHost } from '../../components/after-call-host';
 import { useCallSync } from '../../use-call-sync';
 import { useResource } from '../../use-resource';
 
@@ -85,6 +86,8 @@ export default function TabsLayout() {
       </Tabs>
       {/* "How did the call go?" for answered incoming calls from your leads, found by call sync. */}
       {calls && <IncomingCallPrompts />}
+      {/* Back from a call placed from a lead: outcome, status, construction stage, callback, notes in one sheet. */}
+      {calls && <AfterCallHost />}
     </>
   );
 }

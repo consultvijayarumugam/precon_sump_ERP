@@ -74,6 +74,8 @@ export interface WorklistItem {
   nextCallback: { id: string; scheduledAt: string; note: string | null } | null;
   lastCall: { outcome: CallOutcome; note: string | null; calledAt: string } | null;
   callCount: number;
+  /** You tapped Call and saved no outcome after it (skipped the after-call sheet). */
+  callNotUpdatedAt?: string | null;
 }
 
 export interface TelecallerData {

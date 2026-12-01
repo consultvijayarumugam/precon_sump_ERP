@@ -12,6 +12,8 @@ import { colors } from '../theme';
 import { useBottomPad } from '../use-bottom-pad';
 import { useResource } from '../use-resource';
 import { leadLabel } from '../lib/phone';
+import { notUpdatedLabel } from '../lib/after-call';
+import { useUser } from '../session';
 
 export const BUCKET_COLOR: Record<WorklistBucket, string> = {
   overdue: colors.red,
@@ -23,7 +25,8 @@ export const BUCKET_COLOR: Record<WorklistBucket, string> = {
 
 export const WorkCard = memo(function WorkCard({ item, onChanged }: { item: WorklistItem; onChanged: () => void }) {
   const router = useRouter();
-  const actions = useLeadActions({ ...item, nextCallbackAt: item.nextCallback?.scheduledAt ?? null }, { onChanged });
+  const { user } = useUser();
+  const actions = useLeadActions({ ...item, nextCallbackAt: item.nextCallback?.scheduledAt ?? null, assignedTo: { id: user.id, fullName: user.fullName } }, { onChanged });
   const overdue = item.bucket === 'overdue';
   const details = [item.city, productLabel(item)].filter(Boolean).join(' · ');
 
@@ -48,6 +51,12 @@ export const WorkCard = memo(function WorkCard({ item, onChanged }: { item: Work
         </Text>
         <Text style={styles.details}>{item.lastCall ? `Last call: ${CALL_OUTCOME_LABELS[item.lastCall.outcome]} (${item.callCount} call${item.callCount === 1 ? '' : 's'})` : 'Not called yet'}</Text>
       </Pressable>
+        {actions.canLog && notUpdatedLabel(item.callNotUpdatedAt) && (
+          <Pressable testID={`not-updated-${leadLabel(item)}`} onPress={actions.updateCall} style={styles.notUpdated} accessibilityRole="button" accessibilityHint="Opens the call update">
+            <Ionicons name="alert-circle" size={16} color="#B45309" />
+            <Text style={styles.notUpdatedText}>Call not updated · Update now</Text>
+          </Pressable>
+        )}
       <View style={styles.actions}>
         <Button testID={`call-${leadLabel(item)}`} label={item.phone} icon="call" onPress={actions.call} style={styles.flex} />
         <Button
@@ -128,6 +137,8 @@ export function WorklistScreen({ header }: { header?: ReactElement }) {
 }
 
 const styles = StyleSheet.create({
+  notUpdated: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 8, backgroundColor: '#FEF3C7', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, minHeight: 36 },
+  notUpdatedText: { fontSize: 13, fontWeight: '700', color: '#B45309' },
   page: { flex: 1, backgroundColor: colors.surface },
   flex: { flex: 1 },
   pad: { paddingHorizontal: 12, paddingTop: 8 },

@@ -28,7 +28,7 @@ function setup() {
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
   };
   const assignment = { members: vi.fn(async () => [{ id: 's1', fullName: 'Suresh' }, { id: 's2', fullName: 'Meena' }]) };
-  return { service: new LeadActionsService(db as never, assignment as never, {} as never), activities, updates, notifications };
+  return { service: new LeadActionsService(db as never, assignment as never, {} as never, {} as never), activities, updates, notifications };
 }
 
 describe('reassigning a lead to a different salesperson', () => {

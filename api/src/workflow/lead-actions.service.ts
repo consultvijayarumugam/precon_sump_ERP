@@ -9,7 +9,9 @@ import { recordActivity, STATUS_WORDS, when } from '../crm/lead-history.js';
 import { notifyLeadAssigned, notifyLeadHandedOver } from '../notifications/notify.js';
 import { StagesService } from '../pipeline/stages.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { LogCallDto, NextCallbackDto, QualifyLeadDto } from './dto/workflow.dto.js';
+import { CallUpdateDto, LogCallDto, NextCallbackDto, QualifyLeadDto } from './dto/workflow.dto.js';
+import { linkCalls } from './call-link.js';
+import { ConstructionStagesService, NOT_KNOWN } from '../pipeline/construction-stages.service.js';
 
 /** Outcomes that end the lead: it's closed as Lost and leaves the worklist. */
 export const CLOSING_OUTCOMES: CallOutcome[] = ['NOT_INTERESTED', 'WRONG_NUMBER'];
@@ -53,6 +55,7 @@ export class LeadActionsService {
     private readonly prisma: PrismaService,
     private readonly assignment: LeadAssignmentService,
     private readonly stages: StagesService,
+    private readonly construction: ConstructionStagesService,
   ) {}
 
   /**
@@ -117,6 +120,133 @@ export class LeadActionsService {
     });
     const moved = Boolean(toStage && toStage.id !== lead.stageId);
     return { leadId, status: status ?? lead.status, stage: moved ? toStage!.name : (lead.stage?.name ?? null), outcome: dto.outcome };
+  }
+
+  /**
+   * The after-call update sheet: one save, one transaction. Logs the call (outcome, note,
+   * when the dialer opened), sets the lead status and construction stage if they were
+   * changed, completes the owner's open callback and sets the next one. Every part goes in
+   * the lead's history. Neither label ever changes who has the lead; changing them is for
+   * the lead's owner or an admin, as on the lead page. "Not interested" / "Wrong number"
+   * close it as Lost; a first call moves New on, unless a status was picked. The phone's
+   * record of the call (duration) is attached when call sync has it, now or later.
+   */
+  async callUpdate(user: AuthenticatedUser, leadId: string, dto: CallUpdateDto) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { AND: [{ id: leadId }, leadScope(user)] },
+      select: {
+        id: true,
+        phone: true,
+        status: true,
+        stageId: true,
+        stage: { select: { name: true } },
+        constructionStageId: true,
+        constructionStage: { select: { name: true } },
+        assignedToId: true,
+        assignedTo: { select: { fullName: true } },
+        salesOrder: { select: { status: true } },
+      },
+    });
+    if (!lead) throw new NotFoundException('Lead not found');
+    const now = new Date();
+    if (dto.nextCallbackAt && dto.nextCallbackAt <= now) throw new BadRequestException('The next callback must be in the future');
+    if (dto.calledAt && (dto.calledAt.getTime() > now.getTime() + 5 * 60_000 || now.getTime() - dto.calledAt.getTime() > CALLED_AT_MAX_AGE_MS)) {
+      throw new BadRequestException('The call time must be within the last 7 days');
+    }
+    const calledAt = dto.calledAt && dto.calledAt < now ? dto.calledAt : now;
+    const closes = CLOSING_OUTCOMES.includes(dto.outcome);
+    if (closes && dto.nextCallbackAt) throw new BadRequestException(`"${OUTCOME_TEXT[dto.outcome]}" closes the lead, so no callback is needed`);
+
+    // Picked by the person (the sheet sends them only when changed; the same value = unchanged).
+    const pickedStage = dto.stageId !== undefined && dto.stageId !== lead.stageId;
+    const pickedConstruction = dto.constructionStageId !== undefined && dto.constructionStageId !== lead.constructionStageId;
+    if ((pickedStage || pickedConstruction) && !user.permissions.includes(PERMISSIONS.LEADS_READ_ALL) && lead.assignedToId !== user.id) {
+      throw new ForbiddenException(
+        `This lead is with ${lead.assignedTo?.fullName ?? 'someone else'} now; only they or an admin can change its status or construction stage`,
+      );
+    }
+    let target =
+      closes && lead.status !== 'WON'
+        ? await this.stages.byKind('LOST')
+        : pickedStage
+          ? await this.stages.get(dto.stageId!).catch(() => {
+              throw new BadRequestException('That lead status does not exist');
+            })
+          : lead.status === 'NEW'
+            ? await this.stages.firstTelecallerStage()
+            : null;
+    if (target && pickedStage && !closes && !target.isActive) throw new BadRequestException(`"${target.name}" is switched off; pick another status`);
+    if (target && target.id === lead.stageId) target = null;
+    if (target && target.phase !== 'WON' && lead.salesOrder && lead.salesOrder.status !== 'CANCELLED') {
+      throw new BadRequestException('This lead has a sales order; cancel the order before moving the lead out of Won');
+    }
+    const construction = pickedConstruction ? await this.construction.usable(dto.constructionStageId ?? null) : null;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const call = await tx.callLog.create({
+        data: { leadId, callerId: user.id, outcome: dto.outcome, note: dto.note || null, calledAt, placedAt: dto.placedAt ?? null },
+        select: { id: true },
+      });
+      if (lead.assignedToId === user.id) {
+        await tx.followUp.updateMany({ where: { leadId, completedAt: null }, data: { completedAt: now, outcome: FOLLOW_UP_OUTCOME[dto.outcome] } });
+      }
+      if (dto.nextCallbackAt) {
+        await tx.followUp.create({
+          data: { leadId, scheduledAt: dto.nextCallbackAt, note: dto.note ? `Callback: ${dto.note}` : 'Callback', createdById: user.id },
+        });
+      }
+      const data: Prisma.LeadUncheckedUpdateInput = {};
+      if (target) {
+        data.stageId = target.id;
+        data.status = target.phase;
+        const wasClosed = lead.status === 'WON' || lead.status === 'LOST';
+        const isClosed = target.phase === 'WON' || target.phase === 'LOST';
+        if (isClosed && target.phase !== lead.status) data.closedAt = now;
+        else if (wasClosed && !isClosed) data.closedAt = null;
+      }
+      if (pickedConstruction) data.constructionStageId = construction?.id ?? null;
+      if (Object.keys(data).length) await tx.lead.update({ where: { id: leadId }, data });
+
+      const parts = [`${dto.incoming ? 'Incoming call' : 'Call'}: ${OUTCOME_TEXT[dto.outcome]}`];
+      if (dto.note) parts.push(dto.note);
+      if (dto.nextCallbackAt) parts.push(`next callback ${when(dto.nextCallbackAt)}`);
+      await recordActivity(tx, { leadId, userId: user.id, type: 'CALL_LOGGED', summary: parts.join(' · '), at: calledAt });
+      if (target) {
+        const from = lead.stage?.name ?? STATUS_WORDS[lead.status];
+        await recordActivity(tx, {
+          leadId,
+          userId: user.id,
+          type: 'STATUS_CHANGED',
+          summary: `Stage: ${from} → ${target.name}`,
+          changes: [{ field: 'stage', label: 'Stage', from, to: target.name }],
+          at: now,
+        });
+      }
+      if (pickedConstruction) {
+        const from = lead.constructionStage?.name ?? NOT_KNOWN;
+        const to = construction?.name ?? NOT_KNOWN;
+        await recordActivity(tx, {
+          leadId,
+          userId: user.id,
+          type: 'FIELD_CHANGED',
+          summary: `Construction stage: ${from} → ${to}`,
+          changes: [{ field: 'constructionStage', label: 'Construction stage', from, to }],
+          at: now,
+        });
+      }
+      const linked = await linkCalls(tx, user.id, [leadId]);
+      return { callLogId: call.id, linked: linked.some((l) => l.callLogId === call.id) };
+    });
+    return {
+      leadId,
+      callLogId: result.callLogId,
+      outcome: dto.outcome,
+      status: target?.phase ?? lead.status,
+      stage: target?.name ?? lead.stage?.name ?? null,
+      constructionStage: pickedConstruction ? (construction?.name ?? NOT_KNOWN) : (lead.constructionStage?.name ?? NOT_KNOWN),
+      // The phone's record of this call was already synced and is now attached.
+      callMatched: result.linked,
+    };
   }
 
   /** Sets (or moves) the lead's next callback: reschedules the earliest pending one, or adds one. */
@@ -303,7 +433,16 @@ export class LeadActionsService {
       where: { leadId },
       orderBy: { calledAt: 'desc' },
       take: 100,
-      select: { id: true, outcome: true, note: true, calledAt: true, caller: { select: { id: true, fullName: true } } },
+      select: {
+        id: true,
+        outcome: true,
+        note: true,
+        calledAt: true,
+        placedAt: true,
+        caller: { select: { id: true, fullName: true } },
+        // The phone's record of the call (direction and real duration), once synced.
+        syncedCall: { select: { direction: true, durationSeconds: true, startedAt: true } },
+      },
     });
   }
 

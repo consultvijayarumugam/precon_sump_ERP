@@ -1,5 +1,6 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onLeadsChanged } from './data-events';
 import { useSession } from './session';
 
 /**
@@ -39,6 +40,9 @@ export function useResource<T>(path: string | null) {
       void load(false);
     }, [load]),
   );
+
+  // A call update saved over this screen: show it now.
+  useEffect(() => onLeadsChanged(() => void load(false)), [load]);
 
   return { data, error, refreshing, refresh: useCallback(() => void load(true), [load]), reload: useCallback(() => void load(false), [load]) };
 }

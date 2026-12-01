@@ -18,6 +18,9 @@ const SALES_OPEN: LeadStatus[] = OPEN_STATUSES;
 /** Stages always shown on the sales board, even when empty (the rest only when they hold a lead). */
 const SALES_HEADLINE: LeadStatus[] = ['QUALIFIED', 'QUOTED'];
 
+/** How long a skipped after-call update keeps the "call not updated" marker on the lead. */
+export const CALL_UPDATE_WINDOW_DAYS = 7;
+
 /** Worklist order: who to call first. */
 export const WORKLIST_BUCKETS = ['overdue', 'today', 'new', 'no_next_step', 'later'] as const;
 export type WorklistBucket = (typeof WORKLIST_BUCKETS)[number];
@@ -127,6 +130,7 @@ export class DashboardsService {
           : 'no_next_step';
       return { ...lead, bucket, nextCallback: next, lastCall: calls[0] ?? null, callCount: _count.calls };
     });
+    const pending = await this.callsNotUpdated(user.id, items.map((i) => i.id));
     const rank = (b: WorklistBucket) => WORKLIST_BUCKETS.indexOf(b);
     const when = (i: (typeof items)[number]) =>
       i.nextCallback?.scheduledAt.getTime() ?? i.lastCall?.calledAt.getTime() ?? i.createdAt.getTime();
@@ -154,8 +158,32 @@ export class DashboardsService {
         qualifiedThisWeek,
         notCalledYet: count('new'),
       },
-      items,
+      // "Call not updated": they tapped Call (in the last week) and saved no outcome after it.
+      items: items.map((i) => ({ ...i, callNotUpdatedAt: pending.get(i.id) ?? null })),
     };
+  }
+
+  /**
+   * Leads where this person tapped Call (within CALL_UPDATE_WINDOW_DAYS) and hasn't saved an
+   * outcome since: they skipped the after-call sheet. Lead id -> when they tapped Call.
+   */
+  async callsNotUpdated(userId: string, leadIds: string[]): Promise<Map<string, Date>> {
+    if (leadIds.length === 0) return new Map();
+    const rows = await this.prisma.$queryRaw<{ lead_id: string; at: Date }[]>`
+      SELECT a.lead_id::text AS lead_id, a.at
+      FROM (
+        SELECT lead_id, max(created_at) AS at
+        FROM lead_activities
+        WHERE user_id = ${userId}::uuid AND type = 'CALL_ATTEMPT' AND lead_id = ANY(${leadIds}::uuid[])
+          AND created_at > now() - make_interval(days => ${CALL_UPDATE_WINDOW_DAYS})
+        GROUP BY lead_id
+      ) a
+      WHERE NOT EXISTS (
+        SELECT 1 FROM call_logs c
+        WHERE c.lead_id = a.lead_id AND c.caller_id = ${userId}::uuid
+          AND (c.called_at >= a.at OR c.placed_at >= a.at - interval '2 minutes')
+      )`;
+    return new Map(rows.map((r) => [r.lead_id, r.at]));
   }
 
   // --- Sales ---------------------------------------------------------------------
@@ -200,6 +228,7 @@ export class DashboardsService {
     const stageCount = (s: LeadStatus) => byStatus.find((b) => b.status === s)?._count._all ?? 0;
     const inStage = (id: string) => byStage.find((g) => g.stageId === id)?._count._all ?? 0;
     const construction = await this.constructionBreakdown(mine);
+    const notUpdated = await this.callsNotUpdated(user.id, open.map((l) => l.id));
     return {
       // Your open leads per construction stage (a second, independent label).
       construction,
@@ -221,7 +250,7 @@ export class DashboardsService {
         .map((st) => ({ id: st.id, name: st.name, isActive: st.isActive, isHandover: st.isHandover, leads: inStage(st.id) })),
       revenueThisMonth: revenue,
       handedToday,
-      open: open.map(this.withNextFollowUp),
+      open: open.map((l) => ({ ...this.withNextFollowUp(l), callNotUpdatedAt: notUpdated.get(l.id) ?? null })),
       closedThisMonth: closedThisMonth.map(this.withNextFollowUp),
       followUps: followUps.map((f) => ({ ...f, overdue: f.scheduledAt < p.now })),
       visits,

@@ -38,7 +38,7 @@ const TITLES: Record<ReportKey, { title: string; description: string }> = {
   'follow-ups': { title: 'Follow-up compliance', description: 'Follow-ups that came due in the period (up to now): done, done within 24 hours, still open.' },
 };
 
-const SOURCE_LABELS: Record<LeadSource, string> = {
+export const SOURCE_LABELS: Record<LeadSource, string> = {
   META: 'Meta (Facebook)',
   MANUAL: 'Manual',
   WEBSITE: 'Website',

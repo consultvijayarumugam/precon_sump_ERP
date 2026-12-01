@@ -9,7 +9,7 @@ import type { AuthenticatedUser } from '../access-control/authenticated-user.js'
 import { PERMISSIONS } from '../access-control/permission-catalog.js';
 import { CheckInsService } from './check-ins.service.js';
 import { DashboardsService } from './dashboards.service.js';
-import { ChangeSalespersonDto, CheckInDto, LogCallDto, NextCallbackDto, PeriodQueryDto, QualifyLeadDto } from './dto/workflow.dto.js';
+import { ChangeSalespersonDto, CheckInDto, CallUpdateDto, LogCallDto, NextCallbackDto, PeriodQueryDto, QualifyLeadDto } from './dto/workflow.dto.js';
 import { PeriodReportService } from './period-report.service.js';
 import { LeadActionsService } from './lead-actions.service.js';
 
@@ -41,6 +41,22 @@ export class LeadActionsController {
   })
   logCall(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LogCallDto) {
     return this.actions.logCall(user, id, dto);
+  }
+
+  @Post('leads/:id/call-update')
+  @HttpCode(200)
+  @RequirePermissions(PERMISSIONS.FOLLOWUPS_WRITE)
+  @ApiOperation({
+    summary: 'After-call update: outcome, lead status, construction stage, next callback and note in one save',
+    description:
+      'One transaction; each part is recorded in the lead history. stageId / constructionStageId (null = Not known) are optional and ' +
+      "only the lead's owner or an admin may change them (403 otherwise); neither changes who has the lead. NOT_INTERESTED / WRONG_NUMBER " +
+      'close it as Lost; a first call moves New on unless a status is picked. placedAt (when the dialer opened) pairs the outcome with ' +
+      "the phone's synced call so it carries the real duration. " +
+      SCOPE,
+  })
+  callUpdate(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CallUpdateDto) {
+    return this.actions.callUpdate(user, id, dto);
   }
 
   @Post('leads/:id/call-attempts')

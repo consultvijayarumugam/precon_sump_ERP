@@ -15,6 +15,7 @@ import { useResource } from '../use-resource';
 import { DateRangeBar } from './date-range-bar';
 import { Chip, ErrorBanner, inputStyle, StageBadge } from './ui';
 import { useLeadActions } from './use-lead-actions';
+import { onLeadsChanged } from '../data-events';
 import { isUnnamed, leadLabel } from '../lib/phone';
 
 const PAGE_SIZE = 30;
@@ -172,6 +173,8 @@ export function LeadsList({
       void load(1);
     }, [load]),
   );
+  // A call update (status, construction stage) saved over this list: the filters and counts follow at once.
+  useEffect(() => onLeadsChanged(() => void load(1)), [load]);
 
   const more = total !== null && items.length < total;
   const dateWord = closedAs === 'WON' ? 'Won' : closedAs === 'LOST' ? 'Closed' : 'Added';

@@ -94,6 +94,15 @@ export function MoreScreen() {
 
       <Group title="My work">
         <Row testID="more-notifications" icon="notifications-outline" label="Notifications" detail="Reminders and leads handed to you" href="/notifications" count={notifications.data?.unread} />
+        {(can('leads.qualify') || can('leads.read_all')) && role !== 'sales' && (
+          <Row
+            testID="go-handed-over"
+            icon="send-outline"
+            label="Handed over"
+            detail={role === 'admin' ? "Leads each telecaller handed to sales, by salesperson" : 'Leads you handed to sales and how they are going'}
+            href="/handed-over"
+          />
+        )}
         {role === 'sales' && <Row testID="go-follow-ups" icon="alarm-outline" label="Follow-ups" detail="Overdue, upcoming and done" href="/follow-ups" />}
         {role !== 'telecaller' && (
           <Row testID="go-calendar" icon="calendar-outline" label="Calendar" detail={role === 'admin' ? "The team's follow-ups by month" : 'Your follow-ups by month'} href="/calendar" />

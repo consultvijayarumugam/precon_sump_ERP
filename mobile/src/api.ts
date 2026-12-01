@@ -1,4 +1,5 @@
 // The existing Precon NestJS API. Same endpoints and users as the web dashboard.
+import { badAnswer, noAnswer } from './lib/request-errors';
 
 const TIMEOUT_MS = 15_000;
 
@@ -39,7 +40,11 @@ export class ApiError extends Error {
 
 export async function request<T>(baseUrl: string, path: string, init: RequestOptions & { token?: string } = {}): Promise<T> {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), init.timeoutMs ?? TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    abort.abort();
+  }, init.timeoutMs ?? TIMEOUT_MS);
   const multipart = typeof FormData !== 'undefined' && init.body instanceof FormData;
   let response: Response;
   try {
@@ -54,15 +59,17 @@ export async function request<T>(baseUrl: string, path: string, init: RequestOpt
       body: init.body === undefined ? undefined : multipart ? (init.body as FormData) : JSON.stringify(init.body),
       signal: abort.signal,
     });
-  } catch {
-    throw new ApiError(0, `Can't reach the server at ${baseUrl}. Check the address and that this phone is on the right network.`);
+  } catch (err) {
+    // Say what really happened: no connection, too slow, or the app couldn't build the request.
+    const f = noAnswer(baseUrl, { timedOut, error: err });
+    throw new ApiError(0, f.message, { kind: f.kind });
   } finally {
     clearTimeout(timer);
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { message?: string | string[] } & Record<string, unknown>;
     const message = Array.isArray(body.message) ? body.message.join(', ') : body.message;
-    throw new ApiError(response.status, message ?? `The server answered with an error (${response.status})`, body ?? {});
+    throw new ApiError(response.status, message ?? badAnswer(response.status).message, { kind: badAnswer(response.status).kind, ...(body ?? {}) });
   }
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }

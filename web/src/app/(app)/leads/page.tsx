@@ -1,12 +1,13 @@
 "use client";
 
-import { Upload, Zap } from "lucide-react";
+import { Download, Upload, Zap } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { DateRangeFilter } from "@/components/date-range-filter";
-import { LeadsTable, Pager } from "@/components/leads-table";
+import { LeadExportPanel } from "@/components/lead-export";
+import { LeadsTable, Pager, type RowSelection } from "@/components/leads-table";
 import { rangeFromParams, type DateRange } from "@/lib/date-range";
 import {
   ErrorText,
@@ -76,6 +77,27 @@ function LeadsView() {
   }, [searchInput]);
 
   const canAssign = can(TAGS.LEADS_ASSIGN);
+  // Admin export: ticked rows (kept across pages and filters until cleared) and the panel.
+  const canExport = can(TAGS.LEADS_EXPORT);
+  const [exporting, setExporting] = useState(false);
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
+  const selection: RowSelection = {
+    ids: ticked,
+    toggle: (id) =>
+      setTicked((cur) => {
+        const next = new Set(cur);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    setMany: (ids, on) =>
+      setTicked((cur) => {
+        const next = new Set(cur);
+        for (const id of ids) if (on) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+  };
   const assignees = useApi<{ id: string; fullName: string; role: { name: string } }[]>(canAssign ? "/leads/assignees" : null);
   const stages = useStages();
   const construction = useConstructionStages();
@@ -107,8 +129,13 @@ function LeadsView() {
       <PageHeader
         title={can(TAGS.LEADS_READ_ALL) ? "All leads" : "My leads"}
         action={
-          (can(TAGS.LEADS_WRITE) || can(TAGS.LEADS_QUICK_ADD) || can(TAGS.LEADS_IMPORT)) && (
+          (can(TAGS.LEADS_WRITE) || can(TAGS.LEADS_QUICK_ADD) || can(TAGS.LEADS_IMPORT) || canExport) && (
             <div className="flex flex-wrap gap-2">
+              {canExport && (
+                <button type="button" className={secondaryButtonClass} onClick={() => setExporting((v) => !v)} aria-expanded={exporting}>
+                  <Download className="size-4" aria-hidden /> Export{ticked.size ? ` (${ticked.size} ticked)` : ""}
+                </button>
+              )}
               {can(TAGS.LEADS_IMPORT) && (
                 <Link href="/leads/import" className={secondaryButtonClass}>
                   <Upload className="size-4" aria-hidden /> Import
@@ -214,10 +241,19 @@ function LeadsView() {
         )}
       </div>
       <DateRangeFilter key={period} value={added} onChange={setAdded} count={data?.total} noun={["lead added", "leads added"]} />
+      {canExport && exporting && (
+        <LeadExportPanel
+          filters={{ ...filters, page: undefined, createdFrom: added.from, createdTo: added.to } as Record<string, string | undefined>}
+          matching={data?.total}
+          selected={[...ticked]}
+          onClearSelection={() => setTicked(new Set())}
+          onClose={() => setExporting(false)}
+        />
+      )}
       <ErrorText error={error} />
       {data && (
         <>
-          <LeadsTable leads={data.items} onChanged={reload} />
+          <LeadsTable leads={data.items} onChanged={reload} selection={canExport && exporting ? selection : undefined} />
           <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setFilter("page", p)} />
         </>
       )}

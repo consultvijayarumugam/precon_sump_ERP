@@ -26,6 +26,8 @@ import {
   type VoiceNote,
 } from '../lib/voice-notes';
 import { useSession, useUser } from '../session';
+import type { PendingVoiceNote } from '../lib/pending-voice-notes';
+import { forgetPending, keepRecording, pendingNotes, sendPending } from '../pending-voice-notes';
 import { colors, space } from '../theme';
 import { useResource } from '../use-resource';
 import { Button, ErrorBanner, Sheet } from './ui';
@@ -114,16 +116,38 @@ function Player({ source, durationMs, label, testID }: { source: () => AudioSour
   );
 }
 
-type Step = { kind: 'idle' } | { kind: 'recording' } | { kind: 'review'; uri: string; durationMs: number };
+type Step = { kind: 'idle' } | { kind: 'recording' } | { kind: 'review'; note: PendingVoiceNote };
 type Ask = 'explain' | 'blocked' | 'refused' | null;
 
 /**
  * "Record voice note": asks for the microphone with a short explanation first,
  * records up to 2 minutes with a clear indicator, then lets you listen back and
  * Save or Discard. A refused microphone never crashes anything; it offers a typed note.
+ *
+ * Every finished recording is copied out of the recorder's cache straight away and stays on
+ * the phone until the server has it: a failed upload says why (no signal, timed out, too
+ * large, refused) and Save tries again; leaving the lead or closing the app keeps it too,
+ * and it's offered again here next time.
+ *
+ * mode 'attach' (the after-call sheet): no Save button; the recording is handed to
+ * `onAttached` and sent by the sheet's own Save.
  */
-function Recorder({ leadId, onSaved, onTypeNote }: { leadId: string; onSaved: () => void; onTypeNote: () => void }) {
-  const { api } = useSession();
+export function Recorder({
+  leadId,
+  onSaved,
+  onTypeNote,
+  mode = 'save',
+  onAttached,
+}: {
+  leadId: string;
+  onSaved?: () => void;
+  onTypeNote: () => void;
+  mode?: 'save' | 'attach';
+  onAttached?: (note: PendingVoiceNote | null) => void;
+}) {
+  const { upload } = useSession();
+  const { user } = useUser();
+  const [progress, setProgress] = useState<number | null>(null);
   const recorder = useAudioRecorder(VOICE_OPTIONS);
   const state = useAudioRecorderState(recorder, 250);
   const [step, setStep] = useState<Step>({ kind: 'idle' });
@@ -199,9 +223,36 @@ function Recorder({ leadId, onSaved, onTypeNote }: { leadId: string; onSaved: ()
       setError(problem);
       setStep({ kind: 'idle' });
     } else {
-      setStep({ kind: 'review', uri: recorder.uri!, durationMs });
+      // Kept on the phone from now on, whatever happens to the upload.
+      const note = await keepRecording(user.id, leadId, recorder.uri!, durationMs);
+      setStep({ kind: 'review', note });
+      if (mode === 'attach') onAttached?.(note);
     }
     stopping.current = false;
+  }
+
+  // A recording from earlier that never reached the server: offer it again.
+  useEffect(() => {
+    if (mode === 'attach') return;
+    let alive = true;
+    void pendingNotes(user.id, leadId).then((list) => {
+      const first = list[0];
+      if (alive && first) {
+        setStep((cur) => (cur.kind === 'idle' ? { kind: 'review', note: first } : cur));
+        if (first.lastError) setError(first.lastError);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [user.id, leadId, mode]);
+
+  async function discard() {
+    if (step.kind !== 'review') return;
+    await forgetPending(user.id, step.note);
+    setStep({ kind: 'idle' });
+    setError(null);
+    if (mode === 'attach') onAttached?.(null);
   }
 
   // The recorder stops itself at 2 minutes (or if the system interrupts it); move on to review.
@@ -214,18 +265,21 @@ function Recorder({ leadId, onSaved, onTypeNote }: { leadId: string; onSaved: ()
     if (step.kind !== 'review') return;
     setBusy(true);
     setError(null);
+    setProgress(0);
     try {
-      const form = new FormData();
-      form.append('durationMs', String(Math.round(step.durationMs)));
-      form.append('audio', { uri: step.uri, name: 'voice-note.m4a', type: 'audio/mp4' } as unknown as Blob);
-      await api(`/leads/${leadId}/voice-notes`, { method: 'POST', body: form, timeoutMs: 60_000 });
+      await sendPending(upload, user.id, step.note, setProgress);
       ToastAndroid.show('Voice note saved. The team can play it.', ToastAndroid.SHORT);
       setStep({ kind: 'idle' });
-      onSaved();
+      onSaved?.();
+      // Another one waiting from earlier?
+      const next = (await pendingNotes(user.id, leadId))[0];
+      if (next) setStep({ kind: 'review', note: next });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't save the voice note. Check the connection and try again.");
+      // The recording stays in review (and on the phone): Save tries again.
+      setError(err instanceof Error ? err.message : "Couldn't save the voice note. It is kept on this phone; try again.");
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -253,11 +307,20 @@ function Recorder({ leadId, onSaved, onTypeNote }: { leadId: string; onSaved: ()
       )}
       {step.kind === 'review' && (
         <View testID="review-recording">
-          <Text style={styles.reviewText}>Listen back, then save it to the lead or discard it.</Text>
-          <Player source={() => ({ uri: step.uri })} durationMs={step.durationMs} label={(p) => (p ? 'Pause your recording' : 'Play your recording')} testID="play-review" />
+          <Text style={styles.reviewText}>
+            {mode === 'attach'
+              ? 'Voice note attached. It is sent with the call update when you tap Save.'
+              : step.note.lastError
+                ? `Not sent yet (recorded ${formatDateTime(step.note.recordedAt)}). It is kept on this phone.`
+                : 'Listen back, then save it to the lead or discard it.'}
+          </Text>
+          <Player source={() => ({ uri: step.note.uri })} durationMs={step.note.durationMs} label={(p) => (p ? 'Pause your recording' : 'Play your recording')} testID="play-review" />
+          {progress !== null && <Text style={styles.progress}>Sending… {Math.round(progress * 100)}%</Text>}
           <View style={styles.reviewButtons}>
-            <Button testID="save-voice-note" label="Save" icon="checkmark" onPress={save} busy={busy} style={styles.flex} />
-            <Button testID="discard-voice-note" label="Discard" icon="trash-outline" tone="secondary" onPress={() => setStep({ kind: 'idle' })} disabled={busy} style={styles.flex} />
+            {mode === 'save' && (
+              <Button testID="save-voice-note" label={step.note.lastError || error ? 'Try again' : 'Save'} icon="checkmark" onPress={save} busy={busy} style={styles.flex} />
+            )}
+            <Button testID="discard-voice-note" label={mode === 'attach' ? 'Remove' : 'Discard'} icon="trash-outline" tone="secondary" onPress={discard} disabled={busy} style={styles.flex} />
           </View>
         </View>
       )}
@@ -369,6 +432,7 @@ const styles = StyleSheet.create({
   stop: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: space.tap, paddingHorizontal: 16, borderRadius: space.radius, backgroundColor: colors.red },
   stopText: { fontSize: 16, fontWeight: '700', color: '#FFFFFF' },
   reviewText: { fontSize: 14, color: colors.ink2 },
+  progress: { fontSize: 13, color: colors.ink2, marginTop: 6, fontVariant: ['tabular-nums'] },
   reviewButtons: { flexDirection: 'row', gap: 10, marginTop: 12 },
   flex: { flex: 1 },
   gap: { marginTop: 10 },

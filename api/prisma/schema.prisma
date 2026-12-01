@@ -258,6 +258,8 @@ model Lead {
   @@index([assignedToId, status])
   @@index([createdAt])
   @@index([telecallerId, createdAt])
+  // "Handed over by me": every lead a telecaller qualified and handed to sales.
+  @@index([qualifiedById, qualifiedAt])
   @@index([stageId])
   @@index([constructionStageId])
   @@index([status, closedAt])
@@ -631,6 +633,12 @@ model CallLog {
   outcome  CallOutcome
   note     String?
   calledAt DateTime    @default(now()) @map("called_at")
+  // When the app opened the dialer for this call (the after-call update sheet sends it),
+  // so the phone's own record of the call can be matched to this outcome.
+  placedAt DateTime?   @map("placed_at")
+  // The real call from the phone's call log (direction, duration), once call sync finds it.
+  syncedCallId String?     @unique @map("synced_call_id") @db.Uuid
+  syncedCall   DeviceCall? @relation(fields: [syncedCallId], references: [id], onDelete: SetNull)
 
   @@index([callerId, calledAt])
   @@index([leadId, calledAt])
@@ -662,6 +670,8 @@ model DeviceCall {
   // after a reinstall, so the same call can never be counted twice.
   deviceCallId    String              @map("device_call_id")
   createdAt       DateTime            @default(now()) @map("created_at")
+  // The logged outcome this call belongs to, if any.
+  callLog         CallLog?
 
   @@unique([userId, deviceCallId, startedAt])
   @@index([userId, startedAt])
@@ -1009,6 +1019,7 @@ enum UserAuditAction {
   REACTIVATED
   LEADS_REASSIGNED // their open leads were handed to someone else (usually as part of deactivating)
   DELETED // permanently removed (only possible for an account with no data)
+  LEADS_EXPORTED // they downloaded a lead export (filters, row count and format in details)
 }
 
 // Who changed a user account, when, and how. Names and emails are kept as text

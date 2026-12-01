@@ -13,6 +13,8 @@ import { colors } from '../theme';
 import { useBottomPad } from '../use-bottom-pad';
 import { useResource } from '../use-resource';
 import { leadLabel } from '../lib/phone';
+import { notUpdatedLabel } from '../lib/after-call';
+import { useUser } from '../session';
 
 export const SALES_BUCKET_COLOR: Record<SalesBucket, string> = { overdue: colors.red, today: colors.amber, none: colors.ink2, later: colors.ink3 };
 
@@ -21,7 +23,8 @@ export const formatDay = (at: string) => new Date(at).toLocaleDateString('en-IN'
 /** One of my leads: who, stage, next follow-up, who handed it over; call and WhatsApp right there. */
 export const SalesCard = memo(function SalesCard({ lead, onChanged }: { lead: SalesLead; onChanged: () => void }) {
   const router = useRouter();
-  const actions = useLeadActions({ ...lead, nextCallbackAt: lead.nextFollowUp?.scheduledAt ?? null }, { onChanged });
+  const { user } = useUser();
+  const actions = useLeadActions({ ...lead, nextCallbackAt: lead.nextFollowUp?.scheduledAt ?? null, assignedTo: { id: user.id, fullName: user.fullName } }, { onChanged });
   const bucket = salesBucket(lead);
   const details = [lead.city, productLabel(lead)].filter(Boolean).join(' · ');
   const followUp = lead.nextFollowUp
@@ -53,6 +56,12 @@ export const SalesCard = memo(function SalesCard({ lead, onChanged }: { lead: Sa
           </Text>
         )}
       </Pressable>
+        {actions.canLog && notUpdatedLabel(lead.callNotUpdatedAt) && (
+          <Pressable testID={`not-updated-${leadLabel(lead)}`} onPress={actions.updateCall} style={styles.notUpdated} accessibilityRole="button" accessibilityHint="Opens the call update">
+            <Ionicons name="alert-circle" size={16} color="#B45309" />
+            <Text style={styles.notUpdatedText}>Call not updated · Update now</Text>
+          </Pressable>
+        )}
       <View style={styles.actions}>
         <Button testID={`call-${leadLabel(lead)}`} label={lead.phone} icon="call" onPress={actions.call} style={styles.flex} />
         <Button
@@ -134,6 +143,8 @@ export const salesStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+  notUpdated: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 8, backgroundColor: '#FEF3C7', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, minHeight: 36 },
+  notUpdatedText: { fontSize: 13, fontWeight: '700', color: '#B45309' },
   ...salesStyles,
   page: { flex: 1, backgroundColor: colors.surface },
   flex: { flex: 1 },

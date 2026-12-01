@@ -1,7 +1,11 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
+import { EXPORT_COLUMN_KEYS } from '../lead-export-columns.js';
 import { IsDateOnly } from '../../finance/dto/common.dto.js';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsEmail,
   IsIn,
   IsEnum,
@@ -191,4 +195,29 @@ export class ListLeadsQueryDto {
   @Min(1)
   @Max(100)
   pageSize: number = 25;
+}
+
+/**
+ * Admin lead export: either every lead matching the list's filters (the same fields as
+ * GET /leads), or only the ticked rows (ids, which then win over the filters).
+ */
+export class ExportLeadsDto extends OmitType(ListLeadsQueryDto, ['page', 'pageSize'] as const) {
+  @ApiProperty({ enum: ['xlsx', 'csv'] })
+  @IsIn(['xlsx', 'csv'])
+  format!: 'xlsx' | 'csv';
+
+  @ApiPropertyOptional({ type: [String], description: 'Only these leads (the ticked rows); the filters are then ignored' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5000)
+  @IsUUID('all', { each: true })
+  ids?: string[];
+
+  @ApiPropertyOptional({ type: [String], enum: EXPORT_COLUMN_KEYS, description: 'Which columns, in any order (they come out in the standard order). Omitted = the default set' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsIn(EXPORT_COLUMN_KEYS, { each: true })
+  columns?: string[];
 }

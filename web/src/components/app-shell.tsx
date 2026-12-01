@@ -8,6 +8,7 @@ import {
   CalendarDays,
   ClipboardList,
   Contact,
+  Send,
   HardHat,
   KeyRound,
   LayoutDashboard,
@@ -72,6 +73,7 @@ const NAV: { module: ModuleKey; title?: string; whenAny?: string[]; operations?:
     items: [
       { href: "/leads/quick-add", label: "Quick add", icon: Zap, tag: TAGS.LEADS_QUICK_ADD },
       { href: "/leads", label: "Leads", icon: Contact, tag: TAGS.LEADS_READ },
+      { href: "/leads/handed-over", label: "Handed over", icon: Send, anyTags: [TAGS.LEADS_QUALIFY, TAGS.LEADS_READ_ALL] },
       { href: "/leads/won", label: "Won", icon: Trophy, anyTags: [TAGS.LEADS_WRITE, TAGS.LEADS_READ_ALL] },
       { href: "/follow-ups", label: "Follow-ups", icon: PhoneCall, tag: TAGS.LEADS_READ },
       { href: "/calendar", label: "Calendar", icon: CalendarDays, tag: TAGS.LEADS_READ },

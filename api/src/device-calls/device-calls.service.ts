@@ -1,3 +1,4 @@
+import { linkCalls } from '../workflow/call-link.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../access-control/authenticated-user.js';
 import { leadScope } from '../crm/lead-scope.js';
@@ -64,6 +65,8 @@ export class DeviceCallsService {
           })),
         });
       }
+      // Outcomes already saved from the after-call sheet get the real call (and its duration).
+      await linkCalls(tx, user.id, [...new Set(onLeads.map((c) => c.leadId))]);
       return {
         received: dto.calls.length,
         stored: stored.length,

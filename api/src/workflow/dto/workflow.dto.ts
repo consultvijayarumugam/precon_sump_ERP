@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsDate, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsDate, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { IsDateOnly } from '../../finance/dto/common.dto.js';
 import { CallOutcome } from '../../generated/prisma/client.js';
 import { SUMP_SIZES_LITRES } from '../../stock/product-catalog.js';
@@ -148,4 +148,29 @@ export class PeriodQueryDto {
   @IsOptional()
   @IsDateOnly()
   to?: string;
+}
+
+/**
+ * The after-call update sheet: one save for the call's outcome, the lead status, the
+ * construction stage, the next callback and a note. Leave stageId / constructionStageId
+ * out to keep them as they are; constructionStageId null = "Not known".
+ */
+export class CallUpdateDto extends LogCallDto {
+  @ApiPropertyOptional({ description: 'Lead status (pipeline stage id) to set; omitted = unchanged. A closing outcome always makes it Lost.' })
+  @IsOptional()
+  @IsUUID()
+  stageId?: string;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Construction stage id; null = Not known; omitted = unchanged' })
+  @IsOptional()
+  @ValidateIf((_o, v) => v !== null)
+  @IsUUID()
+  constructionStageId?: string | null;
+
+  @ApiPropertyOptional({ description: 'When the app opened the dialer for this call; pairs it with the phone\'s call record (duration)' })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @Type(() => Date)
+  @IsDate()
+  placedAt?: Date;
 }

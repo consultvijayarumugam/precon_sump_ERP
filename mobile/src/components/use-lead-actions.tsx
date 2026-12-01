@@ -1,6 +1,9 @@
 import { ReactNode, useState } from 'react';
 import { Linking, ToastAndroid } from 'react-native';
+import { rememberPlacedCall } from '../after-call';
 import { markCallPlaced } from '../call-sync';
+import { CallUpdateSheet } from './call-update-sheet';
+import { emitLeadsChanged } from '../data-events';
 import { telNumber, leadLabel } from '../lib/phone';
 import type { ProductInterest } from '../lib/workflow';
 import { useSession, useUser } from '../session';
@@ -16,9 +19,13 @@ export interface ActionLead {
   nextCallbackAt: string | null;
   /** WHATSAPP leads open their chat in one tap. */
   source?: string;
+  /** For the after-call update sheet (current labels, who has the lead). */
+  stage?: { id: string; name: string } | null;
+  constructionStage?: { id: string; name: string } | null;
+  assignedTo?: { id: string; fullName: string } | null;
 }
 
-type Open = 'log' | 'callback' | 'qualify' | 'whatsapp' | null;
+type Open = 'log' | 'callback' | 'qualify' | 'whatsapp' | 'update' | null;
 
 /**
  * Call, WhatsApp, log outcome, callback and qualify for one lead, shared by
@@ -30,7 +37,7 @@ export function useLeadActions(
   options: { incomingCall?: { calledAt: string; durationSeconds: number } } = {},
 ) {
   const { api } = useSession();
-  const { can } = useUser();
+  const { can, user } = useUser();
   const [open, setOpen] = useState<Open>(null);
   const close = () => setOpen(null);
   const canLog = can('followups.write');
@@ -59,21 +66,37 @@ export function useLeadActions(
     }
   }
 
-  /** Opens the dialer and logs the attempt; the outcome sheet is waiting when they come back. */
-  function call() {
+  /**
+   * Opens the dialer and logs the attempt. The after-call update sheet opens when they come
+   * back to the app (components/after-call-host.tsx), from whichever screen.
+   */
+  async function call() {
     const tel = telNumber(lead.phone);
     if (!tel) {
       ToastAndroid.show(`${lead.phone} can't be dialled`, ToastAndroid.SHORT);
       return;
     }
-    if (canLog) setOpen('log');
+    // Saved before leaving the app, so the sheet still opens if Android closes the app mid-call.
+    if (canLog) await rememberPlacedCall(user.id, { leadId: lead.id, leadName: leadLabel(lead), placedAt: new Date().toISOString() });
     markCallPlaced();
     api(`/leads/${lead.id}/call-attempts`, { method: 'POST' }).then(handlers.onChanged, () => undefined); // never get in the way of the call
     Linking.openURL(`tel:${tel}`).catch(() => ToastAndroid.show('This phone could not open the dialer', ToastAndroid.LONG));
   }
 
   let sheets: ReactNode = null;
-  if (open === 'log') {
+  if (open === 'update') {
+    sheets = (
+      <CallUpdateSheet
+        lead={{ id: lead.id, name: lead.name, phone: lead.phone, stage: lead.stage ?? null, constructionStage: lead.constructionStage ?? null, assignedTo: lead.assignedTo ?? null }}
+        onSkip={close}
+        onDone={({ outcome }) => {
+          handlers.onChanged();
+          emitLeadsChanged();
+          setOpen(outcome === 'INTERESTED' && can('leads.qualify') && lead.assignedTo?.id === user.id ? 'qualify' : null);
+        }}
+      />
+    );
+  } else if (open === 'log') {
     sheets = (
       <LogCallSheet
         leadId={lead.id}
@@ -129,7 +152,9 @@ export function useLeadActions(
   }
 
   return {
-    call,
+    call: () => void call(),
+    /** The after-call update sheet for this lead (e.g. from its "Call not updated" marker). */
+    updateCall: () => setOpen('update'),
     whatsapp: whatsAppLead ? () => void openChat() : () => setOpen('whatsapp'),
     /** The template sheet, also on a long press of a one-tap button. */
     whatsappTemplates: () => setOpen('whatsapp'),

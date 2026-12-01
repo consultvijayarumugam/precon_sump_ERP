@@ -15,7 +15,7 @@ import { StagesService } from '../pipeline/stages.service.js';
 import { ConstructionStagesService, NOT_KNOWN } from '../pipeline/construction-stages.service.js';
 import { describe, diff, recordActivity, STATUS_WORDS } from './lead-history.js';
 import { formatPhone, leadLabel } from './lead-label.js';
-import { phoneMatchKey, phoneSearchKey } from '../intake/intake-parsing.js';
+import { phoneMatchKey } from '../intake/intake-parsing.js';
 import { CreateLeadDto, ListLeadsQueryDto, UpdateLeadDto } from './dto/lead.dto.js';
 import {
   canAssignLeads,
@@ -23,6 +23,7 @@ import {
   LEAD_SELECT,
   dayRangeFilter,
   leadScope,
+  leadSearchWhere,
 } from './lead-scope.js';
 
 const CLOSED_STATUSES: LeadStatus[] = [LeadStatus.WON, LeadStatus.LOST];
@@ -41,7 +42,7 @@ export class LeadsService {
    * filter is left out (and the construction one when counting per construction stage), so each
    * picker's counts follow every other filter.
    */
-  private listWhere(user: AuthenticatedUser, query: ListLeadsQueryDto, omit: 'status' | 'construction' | null = null): Prisma.LeadWhereInput {
+  listWhere(user: AuthenticatedUser, query: ListLeadsQueryDto, omit: 'status' | 'construction' | null = null): Prisma.LeadWhereInput {
     const construction = omit === 'construction' || !query.constructionStageId ? undefined : query.constructionStageId === 'none' ? null : query.constructionStageId;
     return {
       AND: [
@@ -58,17 +59,7 @@ export class LeadsService {
           // "Added on" date range; combines with every filter above.
           createdAt: dayRangeFilter(query.createdFrom, query.createdTo),
         },
-        query.search
-          ? {
-              OR: [
-                { name: { contains: query.search, mode: 'insensitive' } },
-                { phone: { contains: query.search.replace(/[\s\-]/g, '') } },
-                // A number typed any way ("+91 97910 06137") finds it however it was stored: match on the last 10 digits.
-                ...(phoneSearchKey(query.search) ? [{ phone: { contains: phoneSearchKey(query.search)! } }] : []),
-                { city: { contains: query.search, mode: 'insensitive' } },
-              ],
-            }
-          : {},
+        leadSearchWhere(query.search),
       ],
     };
   }
