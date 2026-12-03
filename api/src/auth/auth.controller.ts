@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   AuthenticatedOnly,
@@ -8,6 +9,7 @@ import {
 import type { AuthenticatedUser } from '../access-control/authenticated-user.js';
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
+import { clientIp } from './login-attempts.js';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -17,9 +19,14 @@ export class AuthController {
   @Post('login')
   @HttpCode(200)
   @Public()
-  @ApiOperation({ summary: 'Log in with email + password; returns a JWT' })
-  login(@Body() dto: LoginDto) {
-    return this.auth.login(dto.email, dto.password);
+  @ApiOperation({
+    summary: 'Log in with email + password; returns a JWT',
+    description:
+      'Wrong passwords are limited: 5 per account per address in 15 minutes, 30 per address in 15 minutes, ' +
+      '50 per account in an hour. Past a limit the answer is 429 with a message saying how long to wait.',
+  })
+  login(@Body() dto: LoginDto, @Req() req: Request) {
+    return this.auth.login(dto.email, dto.password, clientIp(req));
   }
 
   @Post('logout')

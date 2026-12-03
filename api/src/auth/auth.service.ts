@@ -1,9 +1,10 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AccessControlService } from '../access-control/access-control.service.js';
+import { LoginAttempts } from './login-attempts.js';
 import type {
   AuthenticatedUser,
   JwtPayload,
@@ -11,13 +12,19 @@ import type {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+  /** Failed-password limits (see login-attempts.ts). */
+  readonly attempts = new LoginAttempts();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly accessControl: AccessControlService,
   ) {}
 
-  async login(email: string, password: string) {
+  async login(email: string, password: string, ip = 'unknown') {
+    // Too many wrong passwords lately: refuse before even checking this one.
+    this.attempts.check(email, ip);
     const user = await this.prisma.user.findUnique({
       where: { email: email.trim().toLowerCase() },
       select: {
@@ -34,8 +41,11 @@ export class AuthService {
     const passwordOk =
       user !== null && (await bcrypt.compare(password, user.passwordHash));
     if (!user || !passwordOk || !user.isActive) {
+      this.attempts.failed(email, ip);
+      this.logger.warn(`Failed sign-in for ${email.trim().toLowerCase()} from ${ip}`);
       throw new UnauthorizedException('Invalid email or password');
     }
+    this.attempts.succeeded(email, ip);
 
     const accessToken = await this.jwt.signAsync({ sub: user.id, jti: randomUUID() });
     const { exp } = this.jwt.decode<JwtPayload>(accessToken);

@@ -3841,4 +3841,37 @@ describe('Auth and RBAC (e2e)', () => {
       expect(logged[0].message).toMatch(/Exported talk-time for 1 person/);
     });
   });
+
+  describe('Guardrails: wrong-password limits and security headers', () => {
+    const http = () => request(app.getHttpServer());
+    // A made-up visitor address per test, so these limits don't touch the other tests.
+    const from = (ip: string) => ({ 'X-Forwarded-For': `${ip}, 172.21.0.9` });
+    const attempt = (email: string, password: string, ip: string) => http().post('/api/v1/auth/login').set(from(ip)).send({ email, password });
+
+    it('5 wrong passwords lock that account from that address for 15 minutes; other people and addresses are unaffected', async () => {
+      for (let i = 0; i < 5; i++) await attempt('telecaller2@precon.local', 'not-the-password', '203.0.113.7').expect(401);
+      const locked = await attempt('telecaller2@precon.local', 'not-the-password', '203.0.113.7').expect(429);
+      expect(locked.body.message).toMatch(/Too many wrong passwords\. Try again in 15 minutes/);
+      // Even the right password waits (otherwise the limit would tell a guesser when they hit it).
+      await attempt('telecaller2@precon.local', process.env.SEED_USER_PASSWORD!, '203.0.113.7').expect(429);
+      // The same person from another address, and someone else from this address, sign in fine.
+      await attempt('telecaller2@precon.local', process.env.SEED_USER_PASSWORD!, '203.0.113.8').expect(200);
+      await attempt('sales@precon.local', process.env.SEED_USER_PASSWORD!, '203.0.113.7').expect(200);
+    });
+
+    it('a right password clears the count; wrong ones for unknown emails count too', async () => {
+      for (let i = 0; i < 4; i++) await attempt('sales2@precon.local', 'nope', '203.0.113.20').expect(401);
+      await attempt('sales2@precon.local', process.env.SEED_USER_PASSWORD!, '203.0.113.20').expect(200);
+      for (let i = 0; i < 4; i++) await attempt('sales2@precon.local', 'nope', '203.0.113.20').expect(401);
+      await attempt('sales2@precon.local', process.env.SEED_USER_PASSWORD!, '203.0.113.20').expect(200);
+      for (let i = 0; i < 5; i++) await attempt('nobody@example.invalid', 'x', '203.0.113.21').expect(401);
+      await attempt('nobody@example.invalid', 'x', '203.0.113.21').expect(429);
+    });
+
+    it('API answers carry security headers and no X-Powered-By', async () => {
+      const res = await http().get('/api/v1/health').expect(200);
+      expect(res.headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' });
+      expect(res.headers['x-powered-by']).toBeUndefined();
+    });
+  });
 });

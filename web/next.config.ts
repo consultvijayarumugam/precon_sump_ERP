@@ -5,7 +5,26 @@ import type { NextConfig } from "next";
 // and no CORS. Default: the API on this same machine.
 const apiProxyTarget = process.env.API_PROXY_TARGET ?? "http://localhost:4000";
 
+/**
+ * Security headers on every page (and the proxied API): browsers always use https here,
+ * the app is never shown inside another site's frame, no MIME sniffing, no full URLs sent to
+ * other sites, and only the features the app uses: microphone (voice notes) and location
+ * (site check-in), on this site only. No includeSubDomains/preload: it covers only this host.
+ */
+const SECURITY_HEADERS = [
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(self), payment=(), usb=()" },
+];
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  async headers() {
+    return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+  },
   async rewrites() {
     return [{ source: "/api/v1/:path*", destination: `${apiProxyTarget}/api/v1/:path*` }];
   },

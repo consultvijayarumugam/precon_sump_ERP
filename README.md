@@ -635,7 +635,7 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 |--------|--------------------------|------------------------|---------|
 | GET    | `/health`                | public                 | API + DB up check |
 | GET    | `/config`                | public                 | `{operationsEnabled}`: whether the operations modules are switched on (`OPERATIONS_ENABLED`) |
-| POST   | `/auth/login`            | public                 | `{email, password}` → `{accessToken, expiresAt, user}` |
+| POST   | `/auth/login`            | public                 | `{email, password}` → `{accessToken, expiresAt, user}`. Wrong passwords are limited: 5 per account per address in 15 min, 30 per address in 15 min, 50 per account per hour; past that, 429 with how long to wait. Failed sign-ins are logged with the address |
 | POST   | `/auth/logout`           | logged in              | Revokes the current token (204) |
 | GET    | `/auth/me`               | logged in              | Current user, role, effective tags, modules |
 | GET    | `/users`                 | `users.read`           | List users, with role and `customTagCount` |
