@@ -18,6 +18,7 @@ export const PERMISSIONS = {
   FILES_MANAGE: 'files.manage',
   REPORTS_VIEW: 'reports.view',
   REPORTS_VIEW_ALL: 'reports.view_all',
+  REPORTS_EXPORT: 'reports.export',
   LEADS_READ: 'leads.read',
   LEADS_READ_ALL: 'leads.read_all',
   LEADS_WRITE: 'leads.write',
@@ -113,6 +114,11 @@ export const PERMISSION_DEFINITIONS: {
     key: PERMISSIONS.REPORTS_VIEW_ALL,
     module: 'crm',
     description: "Reports for everyone (widens reports.view). Revenue still needs sales.read_all or finance.dashboard",
+  },
+  {
+    key: PERMISSIONS.REPORTS_EXPORT,
+    module: 'crm',
+    description: 'Download the site-visit and talk-time reports as Excel or CSV. Every export is logged in the account history',
   },
   {
     key: PERMISSIONS.LEADS_READ,

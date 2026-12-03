@@ -3596,4 +3596,249 @@ describe('Auth and RBAC (e2e)', () => {
       await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(sales)).send({ outcome: 'BUSY', stageId: '00000000-0000-4000-8000-000000000000' }).expect(400);
     });
   });
+
+  describe('Admin reports by day: site visits per salesperson, talk-time per caller', () => {
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const http = () => request(app.getHttpServer());
+    const created: string[] = [];
+    const callIds: string[] = [];
+    let restoreKavya: { id: string; createdAt: Date }[] = [];
+    let kavyaSeen: Date | null = null;
+    const ist = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+    const today = () => ist(new Date());
+    const yesterday = () => ist(new Date(Date.now() - 86_400_000));
+    async function prisma() {
+      const { PrismaService } = await import('./../src/prisma/prisma.service.js');
+      return app.get(PrismaService);
+    }
+    const tokens = async () => ({
+      admin: (await login('admin@precon.local')).body.accessToken as string,
+      tara: (await login('telecaller@precon.local')).body.accessToken as string,
+      kavya: (await login('telecaller2@precon.local')).body.accessToken as string,
+      sales: (await login('sales@precon.local')).body.accessToken as string,
+    });
+    const user = async (email: string) => (await prisma()).user.findUniqueOrThrow({ where: { email } });
+    async function leadFor(admin: string, assignedToId: string, phone: string, name: string) {
+      const lead = (await http().post('/api/v1/leads').set(as(admin)).send({ phone, name, source: 'META', assignedToId }).expect(201)).body;
+      created.push(lead.id);
+      return lead.id as string;
+    }
+    type VisitReport = {
+      from: string;
+      to: string;
+      days: string[];
+      people: { id: string; fullName: string; total: number; withGps: number; distinctLeads: number; firstCheckInAt: string | null; lastCheckInAt: string | null; byDay: number[] }[];
+      dayTotals: number[];
+      total: number;
+      salespeople: { id: string }[];
+    };
+    const visitReport = async (token: string, q: string) => (await http().get(`/api/v1/site-visits/report${q}`).set(as(token)).expect(200)).body as VisitReport;
+
+    beforeAll(async () => {
+      const db = await prisma();
+      await db.lead.deleteMany({ where: { phone: { startsWith: '+9190000995' } } });
+      await db.siteVisit.deleteMany({ where: { notes: { startsWith: 'E2E-RPT' } } });
+    });
+    afterAll(async () => {
+      const db = await prisma();
+      // A visit outlives its lead (the lead link is cleared), so remove these ones too.
+      await db.siteVisit.deleteMany({ where: { notes: { startsWith: 'E2E-RPT' } } });
+      await db.deviceCall.deleteMany({ where: { deviceCallId: { startsWith: 'e2e-tt-' } } });
+      await db.lead.deleteMany({ where: { id: { in: created } } });
+      for (const c of restoreKavya) await db.deviceCall.update({ where: { id: c.id }, data: { createdAt: c.createdAt } });
+      await db.user.update({ where: { email: 'telecaller2@precon.local' }, data: { callSyncSeenAt: kavyaSeen } });
+      await db.userAuditEvent.deleteMany({ where: { action: { in: ['SITE_VISITS_EXPORTED', 'TALK_TIME_EXPORTED'] }, actor: { email: 'admin@precon.local' } } });
+    });
+
+    it('site visits: per-salesperson summary and a day grid with zeros; salespeople see only their own', async () => {
+      const { admin, sales } = await tokens();
+      const suresh = await user('sales@precon.local');
+      const priya = await user('sales2@precon.local');
+      const q = `?from=${yesterday()}&to=${today()}&personIds=${suresh.id},${priya.id}`;
+      const before = await visitReport(admin, q);
+
+      const l1 = await leadFor(admin, suresh.id, '9000099501', 'E2E Visit One');
+      const l2 = await leadFor(admin, suresh.id, '9000099502', 'E2E Visit Two');
+      for (const [leadId, note] of [[l1, 'E2E-RPT first'], [l1, 'E2E-RPT again'], [l2, 'E2E-RPT other site']]) {
+        await http().post('/api/v1/check-ins').set(as(sales)).send({ latitude: 11.0168, longitude: 76.9558, accuracyMeters: 12, leadId, note }).expect(201);
+      }
+
+      const after = await visitReport(admin, q);
+      expect(after.days).toEqual([yesterday(), today()]);
+      const row = (r: VisitReport, id: string) => r.people.find((p) => p.id === id)!;
+      const s0 = row(before, suresh.id);
+      const s1 = row(after, suresh.id);
+      expect(s1.total - s0.total).toBe(3);
+      expect(s1.withGps - s0.withGps).toBe(3);
+      expect(s1.byDay[1] - s0.byDay[1]).toBe(3);
+      expect(s1.distinctLeads).toBeGreaterThanOrEqual(2);
+      expect(new Date(s1.lastCheckInAt!).getTime()).toBeGreaterThan(Date.now() - 60_000);
+      // Priya is listed even with nothing: a row of numbers (zeros on missed days), not a gap.
+      expect(row(after, priya.id).byDay).toHaveLength(2);
+      expect(after.dayTotals[1]).toBe(after.people.reduce((n, p) => n + p.byDay[1], 0));
+      expect(after.total).toBe(after.dayTotals.reduce((a, b) => a + b, 0));
+      expect(after.salespeople.map((p) => p.id)).toEqual(expect.arrayContaining([suresh.id, priya.id]));
+
+      // The list follows the same filters; one cell opens that person's visits on that day.
+      const day = (await http().get(`/api/v1/site-visits?personIds=${suresh.id}&from=${today()}&to=${today()}`).set(as(admin)).expect(200)).body as { notes: string; lead: { id: string }; latitude: number; checkedInAt: string }[];
+      expect(day.filter((v) => v.notes?.startsWith('E2E-RPT'))).toHaveLength(3);
+      expect((await http().get(`/api/v1/site-visits?personIds=${priya.id}&from=${today()}&to=${today()}`).set(as(admin)).expect(200)).body.some((v: { notes: string | null }) => v.notes?.startsWith('E2E-RPT'))).toBe(false);
+
+      // A salesperson asking for someone else still gets only their own.
+      const own = await visitReport(sales, `?from=${today()}&to=${today()}&personIds=${priya.id}`);
+      expect(own.people.map((p) => p.id)).toEqual([suresh.id]);
+      expect(own.salespeople.map((p) => p.id)).toEqual([suresh.id]);
+      const ownList = (await http().get(`/api/v1/site-visits?personIds=${priya.id}`).set(as(sales)).expect(200)).body as { person: { id: string } }[];
+      expect(ownList.every((v) => v.person.id === suresh.id)).toBe(true);
+
+      // Ranges: future and backwards are refused; past today stops at today.
+      await http().get('/api/v1/site-visits/report?from=2999-01-01&to=2999-01-02').set(as(admin)).expect(400);
+      await http().get(`/api/v1/site-visits/report?from=${today()}&to=2000-01-01`).set(as(admin)).expect(400);
+      expect((await visitReport(admin, `?from=${today()}&to=2999-01-01`)).to).toBe(today());
+    });
+
+    it('site-visit export: admin only, Excel with three sheets or one CSV table, logged', async () => {
+      const { admin, sales } = await tokens();
+      const suresh = await user('sales@precon.local');
+      const body = { from: today(), to: today(), personIds: [suresh.id] };
+      await http().post('/api/v1/site-visits/export').set(as(sales)).send({ ...body, format: 'xlsx' }).expect(403);
+
+      const xlsx = await http().post('/api/v1/site-visits/export').set(as(admin)).send({ ...body, format: 'xlsx' })
+        .buffer(true).parse((res, cb) => { const chunks: Buffer[] = []; res.on('data', (c: Buffer) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); })
+        .expect(200);
+      expect(xlsx.headers['content-disposition']).toContain(`precon-site-visits-${today()}.xlsx`);
+      const ExcelJS = (await import('exceljs')).default;
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsx.body as ArrayBuffer);
+      expect(wb.worksheets.map((w) => w.name)).toEqual(['Visits', 'Summary', 'Day by day']);
+      const visits = wb.getWorksheet('Visits')!;
+      expect(visits.getRow(1).values).toEqual(expect.arrayContaining(['Date', 'Check-in time', 'Salesperson', 'Lead / customer', 'Lead phone', 'Note']));
+      expect(visits.getColumn(5).values.some((v) => v === '+919000099501')).toBe(true); // phone kept as text
+
+      const csv = await http().post('/api/v1/site-visits/export').set(as(admin)).send({ ...body, format: 'csv', table: 'summary' }).expect(200);
+      expect(csv.text).toContain('Salesperson,Visits,With GPS check-in,Distinct leads visited,First check-in,Last check-in');
+      expect(csv.text).toContain('Total,');
+
+      const logged = await (await prisma()).userAuditEvent.findMany({ where: { action: 'SITE_VISITS_EXPORTED' }, orderBy: { createdAt: 'desc' }, take: 2 });
+      expect(logged[0].details).toMatchObject({ format: 'csv', table: 'summary', from: today(), to: today(), people: expect.anything() });
+      expect(logged[1].details).toMatchObject({ format: 'xlsx', table: 'visits+summary+days' });
+      expect((logged[0].details as { rows: number }).rows).toBeGreaterThanOrEqual(3);
+    });
+
+    it('talk-time by day: per person per day with totals, first/last call, flags and the day\'s calls', async () => {
+      const db = await prisma();
+      const { admin, tara, kavya, sales } = await tokens();
+      const taraUser = await user('telecaller@precon.local');
+      const kavyaUser = await user('telecaller2@precon.local');
+      const suresh = await user('sales@precon.local');
+      const leadId = await leadFor(admin, taraUser.id, '9000099511', 'E2E Talk Lead');
+
+      // Two calls today, one yesterday (each counted on its India day).
+      const now = Date.now();
+      const t1 = new Date(now - 5 * 60_000);
+      const t2 = new Date(now - 2 * 60_000);
+      const y1 = new Date(now - 26 * 3_600_000);
+      const calls = [
+        { deviceCallId: 'e2e-tt-1', phone: '+919000099511', direction: 'OUTGOING', startedAt: t1.toISOString(), durationSeconds: 125 },
+        { deviceCallId: 'e2e-tt-2', phone: '+919000099511', direction: 'OUTGOING', startedAt: t2.toISOString(), durationSeconds: 0 },
+        { deviceCallId: 'e2e-tt-3', phone: '+919000099511', direction: 'INCOMING', startedAt: y1.toISOString(), durationSeconds: 60 },
+      ];
+      callIds.push(...calls.map((c) => c.deviceCallId));
+      const q = `?from=${ist(y1)}&to=${today()}&personIds=${taraUser.id},${kavyaUser.id},${suresh.id}`;
+      type Talk = {
+        days: string[];
+        people: { id: string; role: string; flag: string | null; lastSyncAt: string | null; totals: { calls: number; connected: number; talkSeconds: number }; byDay: { calls: number; connected: number; talkSeconds: number; avgConnectedSeconds: number | null; firstCallAt: string | null; lastCallAt: string | null }[]; pendingByDay: boolean[] }[];
+        dayTotals: { calls: number; talkSeconds: number }[];
+        totals: { calls: number; talkSeconds: number };
+        options: { id: string; role: string }[];
+      };
+      const before = (await http().get(`/api/v1/talk-time${q}`).set(as(admin)).expect(200)).body as Talk;
+      await http().get('/api/v1/device-calls/lead-numbers').set(as(tara)).expect(200); // the sync heartbeat
+      await http().post('/api/v1/device-calls/sync').set(as(tara)).send({ calls }).expect(200);
+      // The outcome for the connected call, saved from the phone's after-call sheet.
+      await http().post(`/api/v1/leads/${leadId}/call-update`).set(as(tara)).send({ outcome: 'CALL_BACK', note: 'E2E talk', placedAt: new Date(t1.getTime() - 10_000).toISOString() }).expect(200);
+
+      const after = (await http().get(`/api/v1/talk-time${q}`).set(as(admin)).expect(200)).body as Talk;
+      const todayIdx = after.days.indexOf(today());
+      const yIdx = after.days.indexOf(ist(y1));
+      const t0 = before.people.find((p) => p.id === taraUser.id)!;
+      const ta = after.people.find((p) => p.id === taraUser.id)!;
+      expect(ta.role).toBe('telecaller');
+      expect(ta.byDay[todayIdx].calls - t0.byDay[todayIdx].calls).toBe(2);
+      expect(ta.byDay[todayIdx].connected - t0.byDay[todayIdx].connected).toBe(1);
+      expect(ta.byDay[todayIdx].talkSeconds - t0.byDay[todayIdx].talkSeconds).toBe(125);
+      expect(ta.byDay[yIdx].talkSeconds - t0.byDay[yIdx].talkSeconds).toBe(60);
+      expect(ta.totals.talkSeconds - t0.totals.talkSeconds).toBe(185);
+      expect(new Date(ta.byDay[todayIdx].lastCallAt!).getTime()).toBeGreaterThanOrEqual(t2.getTime() - 1000);
+      expect(ta.flag).toBeNull();
+      expect(new Date(ta.lastSyncAt!).getTime()).toBeGreaterThan(now - 60_000);
+      expect(ta.pendingByDay[todayIdx]).toBe(false);
+      expect(after.dayTotals[todayIdx].calls).toBe(after.people.reduce((n, p) => n + p.byDay[todayIdx].calls, 0));
+      expect(after.totals.talkSeconds).toBe(after.people.reduce((n, p) => n + p.totals.talkSeconds, 0));
+      expect(after.people.find((p) => p.id === suresh.id)!.role).toBe('sales');
+
+      // Role filter: telecallers only, salespeople only.
+      const tele = (await http().get(`/api/v1/talk-time?from=${today()}&to=${today()}&role=telecaller`).set(as(admin)).expect(200)).body as Talk;
+      expect(tele.people.every((p) => p.role === 'telecaller')).toBe(true);
+      expect(tele.people.map((p) => p.id)).not.toContain(suresh.id);
+      const salesOnly = (await http().get(`/api/v1/talk-time?from=${today()}&to=${today()}&role=sales`).set(as(admin)).expect(200)).body as Talk;
+      expect(salesOnly.people.map((p) => p.id)).toContain(suresh.id);
+      expect(salesOnly.options.map((o) => o.id)).toContain(taraUser.id); // the person filter still offers everyone
+
+      // One person, one day: the calls with lead, direction, duration and the outcome logged for it.
+      const day = (await http().get(`/api/v1/talk-time/calls?userId=${taraUser.id}&date=${today()}`).set(as(admin)).expect(200)).body as { calls: { direction: string; durationSeconds: number; lead: { id: string } | null; outcome: string | null; outcomeText: string | null }[] };
+      const mine = day.calls.filter((c) => c.lead?.id === leadId);
+      expect(mine.map((c) => c.durationSeconds)).toEqual([125, 0]);
+      expect(mine[0]).toMatchObject({ direction: 'OUTGOING', outcome: 'CALL_BACK' });
+      expect(mine[1].outcome).toBeNull();
+
+      // Kavya placed a call from the app today but her phone hasn't synced: call tracking looks off.
+      kavyaSeen = kavyaUser.callSyncSeenAt;
+      restoreKavya = await db.deviceCall.findMany({ where: { userId: kavyaUser.id }, select: { id: true, createdAt: true } });
+      await db.deviceCall.updateMany({ where: { userId: kavyaUser.id }, data: { createdAt: new Date(now - 3 * 86_400_000) } });
+      await db.user.update({ where: { id: kavyaUser.id }, data: { callSyncSeenAt: null } });
+      const flagged = async () => ((await http().get(`/api/v1/talk-time?from=${today()}&to=${today()}&personIds=${kavyaUser.id}`).set(as(admin)).expect(200)).body as Talk).people[0];
+      expect(['never', 'not_today']).toContain((await flagged()).flag); // not synced today (or ever)
+      const kLead = await leadFor(admin, kavyaUser.id, '9000099512', 'E2E Talk Kavya');
+      await http().post(`/api/v1/leads/${kLead}/call-update`).set(as(kavya)).send({ outcome: 'NO_ANSWER', placedAt: new Date().toISOString() }).expect(200);
+      expect(await flagged()).toMatchObject({ flag: 'tracking_off', flagText: expect.stringMatching(/Call tracking looks off/) });
+      // Once her phone checks in, the flag clears.
+      await http().get('/api/v1/device-calls/lead-numbers').set(as(kavya)).expect(200);
+      expect((await flagged()).flag).toBeNull();
+
+      // Admin only.
+      await http().get('/api/v1/talk-time').set(as(sales)).expect(403);
+      await http().get('/api/v1/talk-time').set(as(tara)).expect(403);
+      await http().get(`/api/v1/talk-time/calls?userId=${taraUser.id}&date=${today()}`).set(as(sales)).expect(403);
+      await http().get('/api/v1/talk-time?from=2999-01-01').set(as(admin)).expect(400);
+    });
+
+    it('talk-time export: admin only, Excel with day / person / call sheets or one CSV table, logged', async () => {
+      const { admin, tara } = await tokens();
+      const taraUser = await user('telecaller@precon.local');
+      const body = { from: yesterday(), to: today(), personIds: [taraUser.id] };
+      await http().post('/api/v1/talk-time/export').set(as(tara)).send({ ...body, format: 'csv' }).expect(403);
+
+      const csv = await http().post('/api/v1/talk-time/export').set(as(admin)).send({ ...body, format: 'csv' }).expect(200);
+      expect(csv.text).toContain('Person,Role,Date,Talk-time,Talk-time (seconds),Calls,Connected,Avg per connected,First call,Last call,Note');
+      expect(csv.text).toContain(`Telecaller,${today()},`);
+      expect(csv.text).toContain('Team total');
+      const calls = await http().post('/api/v1/talk-time/export').set(as(admin)).send({ ...body, format: 'csv', table: 'calls' }).expect(200);
+      expect(calls.text).toContain('"=""+919000099511"""'); // phone stays text
+      expect(calls.text).toContain('Call back');
+
+      const xlsx = await http().post('/api/v1/talk-time/export').set(as(admin)).send({ ...body, format: 'xlsx' })
+        .buffer(true).parse((res, cb) => { const chunks: Buffer[] = []; res.on('data', (c: Buffer) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); })
+        .expect(200);
+      const ExcelJS = (await import('exceljs')).default;
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsx.body as ArrayBuffer);
+      expect(wb.worksheets.map((w) => w.name)).toEqual(['Day by day', 'Per person', 'Calls']);
+
+      const logged = await (await prisma()).userAuditEvent.findMany({ where: { action: 'TALK_TIME_EXPORTED' }, orderBy: { createdAt: 'desc' }, take: 3 });
+      expect(logged.map((l) => (l.details as { format: string }).format)).toEqual(['xlsx', 'csv', 'csv']);
+      expect(logged[2].details).toMatchObject({ table: 'days', from: yesterday(), to: today(), role: 'all' });
+      expect(logged[0].message).toMatch(/Exported talk-time for 1 person/);
+    });
+  });
 });

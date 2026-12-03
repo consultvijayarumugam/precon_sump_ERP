@@ -11,7 +11,10 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   CurrentUser,
@@ -27,6 +30,7 @@ import {
   CreateServiceJobDto,
   CreateSiteVisitDto,
   CreateSiteVisitTagDto,
+  ExportSiteVisitsDto,
   ListInstallationsQueryDto,
   ListServiceFollowUpsQueryDto,
   ListServiceJobsQueryDto,
@@ -277,10 +281,51 @@ export class SiteVisitsController {
 
   @Get('site-visits')
   @RequirePermissions(PERMISSIONS.SITEVISIT_READ)
-  @ApiOperation({ summary: 'Site visits; filter by tagId, personId, from/to. Salespeople see only their own.' })
+  @ApiOperation({ summary: 'Site visits; filter by tagId, personId or personIds (comma-separated), from/to (India days). Salespeople see only their own.' })
   list(@CurrentUser() user: AuthenticatedUser, @Query() query: ListSiteVisitsQueryDto) {
-    if (ownVisitsOnly(user)) query.personId = user.id;
+    if (ownVisitsOnly(user)) {
+      query.personId = user.id;
+      query.personIds = undefined;
+    }
     return this.visits.list(query);
+  }
+
+  @Get('site-visits/report')
+  @RequirePermissions(PERMISSIONS.SITEVISIT_READ)
+  @ApiOperation({
+    summary: 'Site-visit summary for a range: per salesperson and a person x day grid (India days, zeros shown)',
+    description:
+      'Query: from, to (YYYY-MM-DD, default this month; stops at today; up to 93 days), personIds (comma-separated), tagId. ' +
+      'Per person: visits, visits with a GPS check-in, distinct leads visited, first and last check-in. Salespeople see only their own.',
+  })
+  report(@CurrentUser() user: AuthenticatedUser, @Query() query: ListSiteVisitsQueryDto) {
+    if (ownVisitsOnly(user)) {
+      query.personId = user.id;
+      query.personIds = undefined;
+    }
+    return this.visits.report(query);
+  }
+
+  @Post('site-visits/export')
+  @HttpCode(200)
+  @RequirePermissions(PERMISSIONS.SITEVISIT_READ, PERMISSIONS.REPORTS_EXPORT)
+  @ApiOperation({
+    summary: 'Download the filtered site visits and the summary as Excel or CSV (needs reports.export, admin only)',
+    description:
+      'Body: the page filters (from, to, personIds, tagId) and format. Excel has three sheets (visits, summary, day by day); ' +
+      'CSV holds one, picked by table. Every export is recorded in the account history.',
+  })
+  async exportVisits(@CurrentUser() user: AuthenticatedUser, @Body() dto: ExportSiteVisitsDto, @Res({ passthrough: true }) res: Response) {
+    if (ownVisitsOnly(user)) {
+      dto.personId = user.id;
+      dto.personIds = undefined;
+    }
+    const file = await this.visits.export(user, dto);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.setHeader('X-Export-Rows', String(file.rows));
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Export-Rows');
+    return new StreamableFile(file.body);
   }
 
   @Get('site-visits/people')

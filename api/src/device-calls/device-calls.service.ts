@@ -20,6 +20,9 @@ export class DeviceCallsService {
 
   /** The numbers the app may look for in the call log: only leads this user can see. */
   async leadNumbers(user: AuthenticatedUser) {
+    // The app asks for these on every sync, and only while call tracking is on: a heartbeat
+    // for "Last synced", so a quiet day with no calls doesn't look like a phone gone silent.
+    await this.prisma.user.update({ where: { id: user.id }, data: { callSyncSeenAt: new Date() }, select: { id: true } });
     const leads = await this.prisma.lead.findMany({
       where: leadScope(user),
       orderBy: { createdAt: 'desc' },
@@ -158,6 +161,9 @@ export class DeviceCallsService {
       this.prisma.deviceCall.groupBy({ by: ['userId'], _max: { createdAt: true } }),
     ]);
     const lastSync = new Map(latest.flatMap((l) => (l._max.createdAt ? [[l.userId, l._max.createdAt] as const] : [])));
+    // The sync heartbeat (see leadNumbers) counts too.
+    const seen = await this.prisma.user.findMany({ where: { callSyncSeenAt: { not: null } }, select: { id: true, callSyncSeenAt: true } });
+    for (const u of seen) if (u.callSyncSeenAt && !(lastSync.get(u.id)! >= u.callSyncSeenAt)) lastSync.set(u.id, u.callSyncSeenAt);
     return buildTalkTime([...people.map(({ id, fullName }) => ({ id, fullName })), ...others], byPeriod, lastSync);
   }
 

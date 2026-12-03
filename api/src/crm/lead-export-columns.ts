@@ -73,9 +73,9 @@ export function toCsv(columns: ExportColumn[], rows: Record<string, Cell>[]): Bu
   return Buffer.from('﻿' + [header, ...lines].join('\r\n') + '\r\n', 'utf8');
 }
 
-export async function toXlsx(columns: ExportColumn[], rows: Record<string, Cell>[], title: string): Promise<Buffer> {
-  const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Leads', { views: [{ state: 'frozen', ySplit: 1 }] });
+/** One worksheet: a bold, frozen header row, filters on, phones as text. */
+export function addSheet(wb: ExcelJS.Workbook, name: string, columns: ExportColumn[], rows: Record<string, Cell>[]) {
+  const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
   ws.columns = columns.map((c) => ({
     header: c.label,
     key: c.key,
@@ -91,6 +91,17 @@ export async function toXlsx(columns: ExportColumn[], rows: Record<string, Cell>
     ws.addRow(Object.fromEntries(columns.map((c) => [c.key, c.kind === 'phone' && r[c.key] !== null ? String(r[c.key]) : (r[c.key] ?? null)])));
   }
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
+  return ws;
+}
+
+/** A workbook of several sheets (e.g. the visits, the per-person summary and the day-by-day grid). */
+export async function toXlsxSheets(sheets: { name: string; columns: ExportColumn[]; rows: Record<string, Cell>[] }[], title: string): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  for (const sheet of sheets) addSheet(wb, sheet.name, sheet.columns, sheet.rows);
   wb.title = title;
   return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+export function toXlsx(columns: ExportColumn[], rows: Record<string, Cell>[], title: string): Promise<Buffer> {
+  return toXlsxSheets([{ name: 'Leads', columns, rows }], title);
 }

@@ -2,9 +2,9 @@
 
 import { CalendarRange, X } from "lucide-react";
 import { useState } from "react";
-import { ALL_TIME, PRESETS, presetRange, rangeLabel, type DateRange, type PresetKey } from "@/lib/date-range";
+import { ALL_TIME, DEFAULT_PRESETS, PRESETS, presetRange, rangeLabel, type DateRange, type PresetKey } from "@/lib/date-range";
 
-export { ALL_TIME, DASHBOARD_PRESETS, presetRange, rangeLabel } from "@/lib/date-range";
+export { ALL_TIME, DASHBOARD_PRESETS, DAY_REPORT_PRESETS, presetRange, rangeLabel } from "@/lib/date-range";
 export type { DateRange, PresetKey } from "@/lib/date-range";
 
 /**
@@ -46,7 +46,7 @@ export function DateRangeFilter({
     <div className="mb-4 space-y-3 rounded-xl border border-[var(--ps-line)] bg-[var(--ps-card)] p-3 shadow-xs sm:p-4">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date presets">
-          {PRESETS.filter((p) => !presets || presets.includes(p.key)).map((p) => {
+          {PRESETS.filter((p) => (presets ?? DEFAULT_PRESETS).includes(p.key)).map((p) => {
             const active = value.preset === p.key;
             return (
               <button

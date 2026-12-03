@@ -3,6 +3,7 @@
 import { FileSpreadsheet, FileText } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "@/components/auth-provider";
+import { TalkTimeReport } from "@/components/talk-time-report";
 import {
   Badge,
   ErrorText,
@@ -187,6 +188,8 @@ export default function ReportsPage() {
       </section>
       <ErrorText error={list.error} />
       {list.data?.map((meta) => <ReportCard key={`${meta.key}-${range.from}-${range.to}`} meta={meta} from={range.from} to={range.to} />)}
+      {/* Talk-time by day has its own dates: single days and short ranges, India time. */}
+      {(can(TAGS.REPORTS_VIEW_ALL) || can(TAGS.LEADS_READ_ALL)) && <TalkTimeReport />}
     </div>
   );
 }

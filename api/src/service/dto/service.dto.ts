@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
@@ -334,6 +335,10 @@ export class CreateSiteVisitDto {
 
 export class UpdateSiteVisitDto extends PartialType(CreateSiteVisitDto) {}
 
+/** "a,b,c" in a query string (or a repeated ?personIds=) as a list of ids. */
+const idList = ({ value }: { value: unknown }) =>
+  value === undefined || value === '' ? undefined : (Array.isArray(value) ? value : String(value).split(',')).map((v) => String(v).trim()).filter(Boolean);
+
 export class ListSiteVisitsQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
@@ -345,13 +350,35 @@ export class ListSiteVisitsQueryDto {
   @IsUUID()
   personId?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Several people at once: comma-separated user ids' })
+  @IsOptional()
+  @Transform(idList)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  personIds?: string[];
+
+  @ApiPropertyOptional({ description: 'First day (YYYY-MM-DD, India time), inclusive' })
   @IsOptional()
   @IsDateOnly()
   from?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Last day (YYYY-MM-DD, India time), inclusive' })
   @IsOptional()
   @IsDateOnly()
   to?: string;
+}
+
+export class ExportSiteVisitsDto extends ListSiteVisitsQueryDto {
+  @ApiProperty({ enum: ['xlsx', 'csv'] })
+  @IsIn(['xlsx', 'csv'])
+  format: 'xlsx' | 'csv';
+
+  @ApiPropertyOptional({
+    enum: ['visits', 'summary', 'days'],
+    description: 'CSV holds one table: the visits (default), the per-person summary or the day-by-day grid. Excel has all three as sheets.',
+  })
+  @IsOptional()
+  @IsIn(['visits', 'summary', 'days'])
+  table?: 'visits' | 'summary' | 'days';
 }

@@ -124,6 +124,8 @@ model User {
   auditEvents          UserAuditEvent[]   @relation("UserAuditTarget")
   auditActions         UserAuditEvent[]   @relation("UserAuditActor")
   lastLoginAt          DateTime?          @map("last_login_at")
+  // When this person's phone last checked in for call sync (only happens with call tracking on).
+  callSyncSeenAt       DateTime?          @map("call_sync_seen_at")
   createdAt            DateTime           @default(now()) @map("created_at")
   updatedAt            DateTime           @updatedAt @map("updated_at")
 
@@ -620,6 +622,7 @@ model SiteVisit {
 
   @@index([visitDate])
   @@index([personId, checkedInAt])
+  @@index([personId, visitDate])
   @@map("site_visits")
 }
 
@@ -1020,6 +1023,8 @@ enum UserAuditAction {
   LEADS_REASSIGNED // their open leads were handed to someone else (usually as part of deactivating)
   DELETED // permanently removed (only possible for an account with no data)
   LEADS_EXPORTED // they downloaded a lead export (filters, row count and format in details)
+  SITE_VISITS_EXPORTED // they downloaded the site-visit report (range, people, rows in details)
+  TALK_TIME_EXPORTED // they downloaded the talk-time report (range, role, people, rows in details)
 }
 
 // Who changed a user account, when, and how. Names and emails are kept as text

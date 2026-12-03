@@ -17,6 +17,7 @@ export const TAGS = {
   LEADS_QUICK_ADD: "leads.quick_add",
   LEADS_IMPORT: "leads.import",
   LEADS_EXPORT: "leads.export",
+  REPORTS_EXPORT: "reports.export",
   LEADS_QUALIFY: "leads.qualify",
   LEADS_ASSIGN: "leads.assign",
   LEADS_AUDIT: "leads.audit",

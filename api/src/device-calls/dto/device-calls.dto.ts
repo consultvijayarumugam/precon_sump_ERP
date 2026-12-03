@@ -1,10 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsEnum,
+  IsIn,
   IsISO8601,
   IsInt,
   IsOptional,
@@ -59,4 +60,59 @@ export class SyncDeviceCallsDto {
   @ValidateNested({ each: true })
   @Type(() => DeviceCallDto)
   calls: DeviceCallDto[];
+}
+
+/** "a,b,c" in a query string (or a repeated ?personIds=) as a list of ids. */
+const idList = ({ value }: { value: unknown }) =>
+  value === undefined || value === '' ? undefined : (Array.isArray(value) ? value : String(value).split(',')).map((v) => String(v).trim()).filter(Boolean);
+
+export const TALK_ROLES = ['all', 'telecaller', 'sales'] as const;
+
+export class TalkTimeQueryDto {
+  @ApiPropertyOptional({ description: 'First day (YYYY-MM-DD, India time), inclusive. Default: the 1st of this month' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'from must be YYYY-MM-DD' })
+  from?: string;
+
+  @ApiPropertyOptional({ description: 'Last day (YYYY-MM-DD, India time), inclusive. Default: today' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'to must be YYYY-MM-DD' })
+  to?: string;
+
+  @ApiPropertyOptional({ enum: TALK_ROLES, description: 'Telecallers, salespeople or both (default)' })
+  @IsOptional()
+  @IsIn(TALK_ROLES)
+  role?: (typeof TALK_ROLES)[number];
+
+  @ApiPropertyOptional({ description: 'Only these people: comma-separated user ids' })
+  @IsOptional()
+  @Transform(idList)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  personIds?: string[];
+}
+
+export class TalkTimeCallsQueryDto {
+  @ApiProperty({ description: 'Whose calls' })
+  @IsUUID()
+  userId: string;
+
+  @ApiProperty({ description: 'Which day (YYYY-MM-DD, India time)' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date must be YYYY-MM-DD' })
+  date: string;
+}
+
+export class ExportTalkTimeDto extends TalkTimeQueryDto {
+  @ApiProperty({ enum: ['xlsx', 'csv'] })
+  @IsIn(['xlsx', 'csv'])
+  format: 'xlsx' | 'csv';
+
+  @ApiPropertyOptional({
+    enum: ['days', 'people', 'calls'],
+    description: 'CSV holds one table: day by day (default), per-person totals, or every call. Excel has all three as sheets.',
+  })
+  @IsOptional()
+  @IsIn(['days', 'people', 'calls'])
+  table?: 'days' | 'people' | 'calls';
 }

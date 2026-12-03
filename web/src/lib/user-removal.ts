@@ -20,7 +20,7 @@ export interface RemovalCheck {
 
 export interface UserAuditEvent {
   id: string;
-  action: "CREATED" | "ROLE_CHANGED" | "DEACTIVATED" | "REACTIVATED" | "LEADS_REASSIGNED" | "DELETED" | "LEADS_EXPORTED";
+  action: "CREATED" | "ROLE_CHANGED" | "DEACTIVATED" | "REACTIVATED" | "LEADS_REASSIGNED" | "DELETED" | "LEADS_EXPORTED" | "SITE_VISITS_EXPORTED" | "TALK_TIME_EXPORTED";
   message: string;
   actorName: string;
   createdAt: string;

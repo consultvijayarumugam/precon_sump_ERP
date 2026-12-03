@@ -3,6 +3,22 @@
 /** YYYY-MM-DD of a date in local time. */
 const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/**
+ * The India wall-clock time as a local Date (its year/month/day/hours read as India's), so
+ * "Today" and "This week" are India's days whatever time zone the browser is in.
+ */
+export function indiaNow(at = new Date()): Date {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      .formatToParts(at)
+      .map((x) => [x.type, x.value]),
+  );
+  return new Date(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute));
+}
+
+/** Today's date in India, YYYY-MM-DD. */
+export const indiaToday = (at = new Date()) => dayKey(indiaNow(at));
+
 /** A chosen period: both ends are calendar days (YYYY-MM-DD, inclusive); none = all time. */
 export interface DateRange {
   preset: PresetKey | "custom";
@@ -12,6 +28,7 @@ export interface DateRange {
 
 export const PRESETS = [
   { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
   { key: "week", label: "This week" },
   { key: "month", label: "This month" },
   { key: "lastMonth", label: "Last month" },
@@ -23,16 +40,26 @@ export type PresetKey = (typeof PRESETS)[number]["key"];
 /** The presets the dashboards offer (a dashboard always covers some period). */
 export const DASHBOARD_PRESETS: PresetKey[] = ["today", "week", "month", "lastMonth"];
 
+/** What a filter offers when it doesn't say (Yesterday only where a page asks for it). */
+export const DEFAULT_PRESETS: PresetKey[] = ["today", "week", "month", "lastMonth", "year", "all"];
+
+/** The day-by-day reports (site visits, talk-time): recent days, no open-ended ranges. */
+export const DAY_REPORT_PRESETS: PresetKey[] = ["today", "yesterday", "week", "month", "lastMonth"];
+
 export const ALL_TIME: DateRange = { preset: "all" };
 
-/** The days a preset covers, in local time (weeks start on Monday). */
-export function presetRange(key: PresetKey, now = new Date()): DateRange {
+/** The days a preset covers, in India time (weeks start on Monday). */
+export function presetRange(key: PresetKey, now = indiaNow()): DateRange {
   const y = now.getFullYear();
   const m = now.getMonth();
   const d = (date: Date) => dayKey(date);
   switch (key) {
     case "today":
       return { preset: key, from: d(now), to: d(now) };
+    case "yesterday": {
+      const y1 = new Date(y, m, now.getDate() - 1);
+      return { preset: key, from: d(y1), to: d(y1) };
+    }
     case "week": {
       const monday = new Date(y, m, now.getDate() - ((now.getDay() + 6) % 7));
       return { preset: key, from: d(monday), to: d(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6)) };

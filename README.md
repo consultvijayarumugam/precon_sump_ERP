@@ -707,8 +707,11 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 | POST   | `/leads/:id/call-update` | `followups.write`      | After-call update in one transaction: `{outcome, note?, nextCallbackAt?, stageId?, constructionStageId? (null = Not known), placedAt?}`. Labels: owner or admin only (403). Returns `{callLogId, status, stage, constructionStage, callMatched}` |
 | POST   | `/leads/:id/call-attempts` | `leads.read`         | Records that Call was tapped (who, when); leads you can see only (404 otherwise) |
 | GET    | `/leads/:id/call-attempts` | `leads.read`         | Times Call was tapped, newest first |
-| GET    | `/device-calls/lead-numbers` | `leads.read`       | `{leads:[{id, phone}]}`: the only numbers the mobile app looks for in the phone's call log; leads you can see |
+| GET    | `/device-calls/lead-numbers` | `leads.read`       | `{leads:[{id, phone}]}`: the only numbers the mobile app looks for in the phone's call log; leads you can see. Also the sync heartbeat: each call stamps your "Last synced" (the app only asks while call tracking is on) |
 | POST   | `/device-calls/sync`     | `leads.read`           | `{calls:[{deviceCallId, phone, direction, startedAt, durationSeconds, leadId?}]}` (up to 200) → `{received, stored, duplicates, rejected, matchedToLeads, toLog}`. `toLog`: answered incoming calls on your open leads from the last 2 days with no outcome logged since, one per lead (the app asks "How did the call go?" for each). Always stored as your own calls; re-sending a call stores it once; `leadId` counts only if you can see that lead and the number is on it |
+| GET    | `/talk-time`             | `leads.read_all` or `reports.view_all` | Talk-time by India day: `from`, `to` (default this month, stops at today, up to 93 days), `role` (all\|telecaller\|sales), `personIds`. Per person per day: talk-time, calls, connected, average per connected call, first/last call; daily and per-person totals; `lastSyncAt` and `flag` (`tracking_off`: outcomes saved from the app today but the phone hasn't synced; `never`; `not_today`); `pendingByDay` |
+| GET    | `/talk-time/calls`       | `leads.read_all` or `reports.view_all` | `userId`, `date`: that person's synced calls that day (lead, time, direction, duration, outcome) |
+| POST   | `/talk-time/export`      | `reports.export`       | `{format, table?: days\|people\|calls, from?, to?, role?, personIds?}`. Excel holds all three as sheets. Logged as `TALK_TIME_EXPORTED` |
 | GET    | `/leads/:id/device-calls` | `leads.read`          | Real calls on a lead with durations, newest first (also shown in the web lead page's "Calls, messages & visits"); leads you can see only (404 otherwise) |
 | POST   | `/leads/:id/whatsapp`    | `leads.read`           | `{templateId?, message?, fileIds?}` → `{url, message, phone, files}`; each file adds a `Title: <link>` line; logs the message (and shared files) on the lead. 400 if the number can't be used |
 | GET    | `/leads/:id/messages`    | `leads.read`           | WhatsApp messages started on the lead |
@@ -776,7 +779,9 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 | PATCH  | `/service-follow-ups/:id` | `service.write`       | Reschedule or edit the note |
 | POST   | `/service-follow-ups/:id/complete` | `service.write` | `{outcome, note?}` |
 | POST   | `/service-follow-ups/:id/reopen` | `service.write` | Undo a completion |
-| GET    | `/site-visits`           | `sitevisit.read`       | Filters: `tagId`, `personId`, `from`/`to` |
+| GET    | `/site-visits`           | `sitevisit.read`       | Filters: `tagId`, `personId` or `personIds` (comma-separated), `from`/`to` (India days). Salespeople get only their own |
+| GET    | `/site-visits/report`    | `sitevisit.read`       | Same filters (default this month, stops at today, up to 93 days): per salesperson visits, with GPS, distinct leads, first/last check-in; a person x day grid with zeros, daily and per-person totals; `salespeople` for the filter. Salespeople get only their own row |
+| POST   | `/site-visits/export`    | `sitevisit.read` + `reports.export` | `{format: xlsx\|csv, table?: visits\|summary\|days, from?, to?, personIds?, tagId?}`. Excel holds all three tables as sheets. Logged as `SITE_VISITS_EXPORTED` |
 | GET    | `/site-visits/people`    | `sitevisit.write`      | Who can be recorded as the visitor |
 | GET    | `/site-visits/:id`       | `sitevisit.read`       | One visit |
 | POST   | `/site-visits`           | `sitevisit.write`      | `{visitDate, customerName, siteAddress, purpose, tagIds, personId?, notes?, installationId?}` |
@@ -848,7 +853,7 @@ Interactive docs: `http://localhost:4000/api/docs`.
 | `/service` | `service.read` | Service jobs with status, type and priority filters. Rows with an overdue follow-up are red |
 | `/service/:id` | `service.read` | Job details, update (`service.write`), and its service follow-ups |
 | `/service/follow-ups` | `service.read` | Overdue, upcoming and completed service follow-ups |
-| `/site-visits` | `sitevisit.read` | Visits with tag filter chips. "Record visit" needs `sitevisit.write` |
+| `/site-visits` | `sitevisit.read` | Filters (salespeople, Today / Yesterday / This week / This month / Last month or a custom range, tags) that the counts, per-salesperson summary, map, day-by-day grid (click a cell for that day's visits) and list follow. Export with `reports.export`. Salespeople see only their own. "Record visit" needs `sitevisit.write` |
 | `/site-visits/:id` | `sitevisit.read` | Visit details and edit |
 | `/site-visits/tags` | `sitevisit.manage_tags` | Manage the tag list: add, edit, retire or restore, delete if unused |
 | `/leave` | `leave.apply` | My leave: balance cards, this month's LOP, apply, history with withdraw |
