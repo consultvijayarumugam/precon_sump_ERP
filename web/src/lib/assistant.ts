@@ -13,11 +13,17 @@ export interface AssistantItem {
   leadId?: string;
 }
 
-/** What POST /assistant/ask returns. */
+/** What kind of reply: a data answer, "Did you mean" choices, a greeting, help... */
+export type AssistantReplyKind = "answer" | "choices" | "unknown" | "greeting" | "help" | "thanks" | "bye" | "refusal" | "which_person";
+
+/** What POST /assistant/ask returns. When `answered` is false the items are questions to ask by tapping. */
 export interface AssistantReply {
   lang: AssistantLang;
   intent: string | null;
   answered: boolean;
+  kind?: AssistantReplyKind;
+  /** What the question was understood as ("Site visits by Prasath today"). */
+  understood?: string | null;
   question: string;
   text: string;
   speech: string;
@@ -25,11 +31,43 @@ export interface AssistantReply {
   period: { from: string; to: string; label: string } | null;
 }
 
+/** How the engine reads a logged question today. */
+export interface ReadNow {
+  decision: string;
+  understood: string | null;
+  choices: { intent: string; text: string }[];
+  tokens: string[];
+}
+
+export interface UnansweredQuestion {
+  id: string;
+  text: string;
+  language: string;
+  roleKey: string;
+  createdAt: string;
+  /** "unknown" (refused) or "choices" ("Did you mean" shown). */
+  outcome: string;
+  /** How it was read when asked. */
+  understood: { decision: string; tokens: string[]; choices: { intent: string; score: number; en: string }[] } | null;
+  /** What an admin said it meant. */
+  meaning: string | null;
+  meaningSetAt: string | null;
+  meaningSetBy: { fullName: string } | null;
+  user: { id: string; fullName: string } | null;
+  now: ReadNow;
+}
+
 /** GET /assistant/unanswered (admin). */
 export interface UnansweredList {
   total: number;
-  recent: { id: string; text: string; language: string; roleKey: string; createdAt: string; user: { id: string; fullName: string } | null }[];
+  recent: UnansweredQuestion[];
   repeated: { text: string; times: number; lastAt: string }[];
+}
+
+/** The meanings to offer an admin for a logged question: today's reading first, then what was offered then. */
+export function meaningOptions(q: Pick<UnansweredQuestion, "understood" | "now">): string[] {
+  const all = [...(q.now.understood ? [q.now.understood] : []), ...q.now.choices.map((c) => c.text), ...(q.understood?.choices.map((c) => c.en) ?? [])];
+  return [...new Set(all.map((t) => t.trim()).filter(Boolean))].slice(0, 5);
 }
 
 const WAKE = /^\s*(hey|hi|hai|hello|ok|okay|ஹே|ஹாய்|ஹலோ)[\s,.!]*(precon|pre con|pree con|precorn|preekon|prekon|ப்ரீகான்|பிரீகான்|ப்ரிகான்|பிரிகான்|ப்ரீகோன்|ப்ரீ கான்)[\s,.!:?-]*/i;

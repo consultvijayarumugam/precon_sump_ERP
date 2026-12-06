@@ -63,13 +63,13 @@ interface Rule {
 // Order matters: longer phrases first ("day before yesterday" before "yesterday").
 const RULES: Rule[] = [
   { kind: 'day_before', res: [whole(['day before yesterday', 'munthanaal', 'munthanal', 'mundhanaal', 'mundanal']), stem(['முந்தாநாள்', 'முந்தா நாள்', 'முந்தைய நாள்'])] },
-  { kind: 'yesterday', res: [whole(['yesterday', 'yesterdays', 'nethu', 'netru', 'nethiku', 'nethaiku', 'nethikku', 'nethaikku', 'nethaiya', 'neththu']), stem(['நேற்று', 'நேற்றை', 'நேத்து', 'நேத்தை', 'நேத்திக்கு'])] },
+  { kind: 'yesterday', res: [whole(['yesterday', 'yesterdays', 'nethu', 'netru', 'nethiku', 'nethaiku', 'nethikku', 'nethaikku', 'nethaiya', 'neththu', 'nethiki', 'nethikki', 'nethaikki', 'netraiku']), stem(['நேற்று', 'நேற்றை', 'நேத்து', 'நேத்தை', 'நேத்திக்', 'நேத்தைக்', 'நேற்றைக்'])] },
   { kind: 'tomorrow', res: [whole(['tomorrow', 'tommorow', 'tmrw', 'naalaiku', 'nalaiku', 'naalaikku', 'naalai', 'nalai']), stem(['நாளை', 'நாளைக்கு'])] },
-  { kind: 'today', res: [whole(['today', 'todays', 'tday', 'innaiku', 'inniki', 'innikku', 'innaikku', 'indru', 'inaiki', 'iniki', 'innaiki', 'now', 'so far today']), stem(['இன்று', 'இன்றை', 'இன்னைக்கு', 'இன்னிக்கு', 'இன்னிக்'])] },
-  { kind: 'last_week', res: [whole(['last week', 'previous week', 'past week', 'pona vaaram', 'pona varam', 'pona vaaram', 'kadandha vaaram', 'kadantha vaaram']), stem(['போன வாரம', 'கடந்த வாரம', 'முந்தைய வாரம', 'சென்ற வாரம'])] },
-  { kind: 'this_week', res: [whole(['this week', 'week so far', 'intha vaaram', 'indha vaaram', 'inda varam', 'intha varam', 'indha varam', 'this weeks']), stem(['இந்த வாரம', 'இந்த வார'])] },
-  { kind: 'last_month', res: [whole(['last month', 'previous month', 'past month', 'pona maasam', 'pona masam', 'poana maasam', 'kadandha maasam', 'kadantha maadham']), stem(['போன மாதம', 'போன மாச', 'கடந்த மாதம', 'சென்ற மாதம', 'முந்தைய மாதம'])] },
-  { kind: 'this_month', res: [whole(['this month', 'month so far', 'intha maasam', 'indha maasam', 'intha masam', 'indha masam', 'this months', 'intha madham']), stem(['இந்த மாதம', 'இந்த மாச', 'இம்மாதம'])] },
+  { kind: 'today', res: [whole(['today', 'todays', 'tday', 'innaiku', 'inniki', 'innikku', 'innaikku', 'indru', 'inaiki', 'iniki', 'innaiki', 'innaikki', 'innikki', 'ennaiku', 'innaki', 'inaikku', 'innaku', 'indraiku', 'now', 'so far today']), stem(['இன்று', 'இன்றை', 'இன்னைக்', 'இன்னிக்', 'இன்னக்', 'இண்ணைக்', 'இன்னைக', 'இண்ணிக்'])] },
+  { kind: 'last_week', res: [whole(['last week', 'previous week', 'past week', 'pona vaaram', 'pona varam', 'pona vaaram', 'kadandha vaaram', 'kadantha vaaram', 'pona week', 'last vaaram']), stem(['போன வாரம', 'கடந்த வாரம', 'முந்தைய வாரம', 'சென்ற வாரம'])] },
+  { kind: 'this_week', res: [whole(['this week', 'week so far', 'intha vaaram', 'indha vaaram', 'inda varam', 'intha varam', 'indha varam', 'this weeks', 'intha week', 'indha week', 'this vaaram']), stem(['இந்த வாரம', 'இந்த வார'])] },
+  { kind: 'last_month', res: [whole(['last month', 'previous month', 'past month', 'pona maasam', 'pona masam', 'poana maasam', 'kadandha maasam', 'kadantha maadham', 'pona month', 'last maasam']), stem(['போன மாதம', 'போன மாச', 'கடந்த மாதம', 'சென்ற மாதம', 'முந்தைய மாதம'])] },
+  { kind: 'this_month', res: [whole(['this month', 'month so far', 'intha maasam', 'indha maasam', 'intha masam', 'indha masam', 'this months', 'intha madham', 'intha month', 'indha month', 'this maasam', 'intha maasam']), stem(['இந்த மாதம', 'இந்த மாச', 'இம்மாதம'])] },
 ];
 
 const WEEKDAYS: string[][] = [

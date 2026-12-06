@@ -138,6 +138,24 @@ const NAME_SUFFIX_KEYS = new Set(
   ),
 );
 
+/** Edit distance (insert, delete, change one letter). */
+export function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+}
+
+/** Endings dropped before a loose comparison ("பிரசாந்தோட", "Prasathukku"). Longest first. */
+const LOOSE_SUFFIXES = ['utaiya', 'ukku', 'kitta', 'vota', 'otu', 'ota', 'uku', 'ku', 'in', 'ai', 'u', 's'];
+
 /** Does a word from the question name `name` (one word of a person's or lead's name)? */
 export function wordMatchesName(word: string, name: string): boolean {
   const w = soundKey(word);
@@ -151,7 +169,24 @@ export function wordMatchesName(word: string, name: string): boolean {
     const ns = skeletonKey(name);
     if (ns.length >= 2 && (ws === ns || (ws.startsWith(ns) && ws.length - ns.length <= 3))) return true;
   }
-  return false;
+  return looselyMatches(w, n);
+}
+
+/**
+ * Spelling variants and what speech recognition hears: one consonant more, fewer or different
+ * ("பிரசாந்த்" / "Prashanth" for Prasath), with or without an ending. Only for longer names, and
+ * the first letter must agree, so short different names never collide.
+ */
+function looselyMatches(w: string, n: string): boolean {
+  const skel = (k: string) => k.slice(0, 1) + k.slice(1).replace(/[aeiouy]/g, '');
+  const ns = skel(n);
+  if (ns.length < 4 || n.length < 5) return false;
+  const bases = [w, ...LOOSE_SUFFIXES.filter((sfx) => w.endsWith(sfx) && w.length - sfx.length >= 4).map((sfx) => w.slice(0, -sfx.length))];
+  return bases.some((b) => {
+    const bs = skel(b);
+    if (bs[0] !== ns[0]) return false;
+    return editDistance(bs, ns) <= 1 && editDistance(b, n) <= Math.max(2, Math.floor(n.length / 3));
+  });
 }
 
 // --- Numbers the Indian way ---------------------------------------------------------------

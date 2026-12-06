@@ -92,22 +92,76 @@ export function onlyYourOwn(lang: AssistantLang): Answer {
   );
 }
 
-export function whichPerson(lang: AssistantLang, word: string, names: string[]): Answer {
+/** Two team members fit the name: ask which one, each as a tappable question. */
+export function whichPerson(lang: AssistantLang, word: string, choices: { name: string; ask: string }[]): Answer {
+  const names = choices.map((c) => c.name);
+  const items = choices.map((c) => ({ title: c.ask }));
   return lang === 'ta'
-    ? same(`"${word}" என்ற பெயரில் ஒன்றுக்கு மேற்பட்டவர்கள் உள்ளனர்: ${names.join(', ')}. முழுப் பெயரைச் சொல்லுங்கள்.`)
-    : same(`I know more than one "${word}": ${names.join(', ')}. Please say the full name.`);
+    ? { text: `"${word}" என்ற பெயரில் ${names.length} பேர் உள்ளனர். யாரைப் பற்றி?`, speech: `${word} என்ற பெயரில் ${names.length} பேர் உள்ளனர்: ${names.join(', ')}. யாரைப் பற்றி?`, items }
+    : { text: `I know more than one "${word}". Which one?`, speech: `I know more than one ${word}: ${names.join(', ')}. Which one?`, items };
 }
 
-/** Example questions shown with "I can't answer that yet" (each one is tested to be understood). */
-export function examples(lang: AssistantLang, admin: boolean): string[] {
+/** Not sure what was meant: the closest meanings, each a tappable question. */
+export function didYouMean(lang: AssistantLang, choices: string[]): Answer {
+  const items = choices.map((title) => ({ title }));
+  if (lang === 'ta') return { text: 'இதைக் கேட்கிறீர்களா?', speech: `இதைக் கேட்கிறீர்களா? ${choices.slice(0, 3).join('; அல்லது ')}?`, items };
+  return { text: 'Did you mean:', speech: `Did you mean ${choices.slice(0, 3).join(', or ')}?`, items };
+}
+
+export type RoleKind = 'admin' | 'sales' | 'telecaller';
+
+/** Example questions for the role, shown with "I can't answer that yet" (each one is tested to be understood). */
+export function examples(lang: AssistantLang, role: RoleKind | boolean): string[] {
+  const r: RoleKind = role === true ? 'admin' : role === false ? 'telecaller' : role;
   if (lang === 'ta') {
-    return admin
-      ? ['இன்று எத்தனை லீட்கள் வந்தன?', 'இன்று கால்களில் யார் டாப்?', 'நிலுவையில் உள்ள ஃபாலோ-அப்கள்', 'இந்த மாதம் எத்தனை லீட்கள் வென்றோம்?', 'இந்த வாரம் சைட் விசிட் எத்தனை?']
-      : ['இன்று நான் எத்தனை கால்கள் செய்தேன்?', 'என் நிலுவையில் உள்ள ஃபாலோ-அப்கள்', 'இன்று எத்தனை லீட்கள் வந்தன?', 'இந்த மாதம் எத்தனை லீட்கள் வென்றேன்?', 'இன்னும் கால் செய்யாத லீட்கள்'];
+    if (r === 'admin') return ['இன்று எத்தனை லீட்கள் வந்தன?', 'இன்று கால்களில் யார் டாப்?', 'நிலுவையில் உள்ள ஃபாலோ-அப்கள்', 'இந்த மாதம் எத்தனை லீட்கள் வென்றோம்?', 'இந்த வாரம் சைட் விசிட் எத்தனை?'];
+    if (r === 'sales') return ['இந்த வாரம் என் சைட் விசிட் எத்தனை?', 'என் நிலுவையில் உள்ள ஃபாலோ-அப்கள்', 'என் லீட்கள் ஸ்டேட்டஸ் வாரியாக', 'இந்த மாதம் எத்தனை லீட்கள் வென்றேன்?', 'இன்று என் ஃபாலோ-அப்கள்'];
+    return ['இன்று நான் எத்தனை கால்கள் செய்தேன்?', 'என் நிலுவையில் உள்ள ஃபாலோ-அப்கள்', 'இன்று எத்தனை லீட்கள் வந்தன?', 'இந்த மாதம் எத்தனை லீட்கள் வென்றேன்?', 'இன்னும் கால் செய்யாத லீட்கள்'];
   }
-  return admin
-    ? ['How many leads came in today by source?', 'Who is top today for calls?', 'Overdue follow-ups', 'Won leads and revenue this month', 'Site visits this week by salesperson']
-    : ['How many calls did I make today?', 'My overdue follow-ups', 'How many leads did I get this week?', 'Won leads this month', 'Leads not called yet'];
+  if (r === 'admin') return ['How many leads came in today by source?', 'Who is top today for calls?', 'Overdue follow-ups', 'Won leads and revenue this month', 'Site visits this week by salesperson'];
+  if (r === 'sales') return ['My site visits this week', 'My overdue follow-ups', 'My leads by status', 'Won leads this month', 'My follow-ups today'];
+  return ['How many calls did I make today?', 'My overdue follow-ups', 'How many leads did I get this week?', 'Won leads this month', 'Leads not called yet'];
+}
+
+/** A longer list for "what can I ask?" / "help". */
+export function helpExamples(lang: AssistantLang, role: RoleKind): string[] {
+  const more =
+    lang === 'ta'
+      ? role === 'admin'
+        ? ['இந்த மாதம் ஃபேஸ்புக் லீட்கள்', 'கட்டுமான நிலை வாரியாக லீட்கள்', 'அப்டேட் செய்யாத கால்கள்', 'சேல்ஸ் சுருக்கம்']
+        : role === 'sales'
+          ? ['இந்த மாதம் என் சைட் விசிட்கள்', 'கட்டுமான நிலை வாரியாக என் லீட்கள்', 'இன்று நான் எத்தனை கால்கள் செய்தேன்?']
+          : ['இன்று என் பேசிய நேரம்', 'இந்த வாரம் சேல்ஸுக்கு ஒப்படைத்த லீட்கள்', 'அப்டேட் செய்யாத கால்கள்']
+      : role === 'admin'
+        ? ['Leads from Facebook this month', 'Leads by construction stage', 'Calls not updated', 'Sales summary']
+        : role === 'sales'
+          ? ['My site visits this month', 'My leads by construction stage', 'How many calls did I make today?']
+          : ['My talk time today', 'Leads I handed to sales this week', 'Calls not updated'];
+  return [...examples(lang, role), ...more];
+}
+
+export function greeting(lang: AssistantLang, firstName: string, ideas: string[]): Answer {
+  const items = ideas.map((title) => ({ title }));
+  return lang === 'ta'
+    ? { text: `வணக்கம் ${firstName}! உங்கள் லீட்கள், கால்கள், ஃபாலோ-அப்கள், சைட் விசிட்கள் பற்றிக் கேளுங்கள். உதாரணமாக:`, speech: `வணக்கம் ${firstName}! என்ன தெரிந்துகொள்ள வேண்டும்?`, items }
+    : { text: `Hello ${firstName}! Ask me about your leads, calls, follow-ups and site visits. For example:`, speech: `Hello ${firstName}! What would you like to know?`, items };
+}
+
+export function help(lang: AssistantLang, ideas: string[]): Answer {
+  const items = ideas.map((title) => ({ title }));
+  return lang === 'ta'
+    ? { text: 'இவற்றைக் கேட்கலாம் (தமிழ், ஆங்கிலம் அல்லது தங்கிலீஷில்):', speech: 'லீட்கள், கால்கள், பேசிய நேரம், ஃபாலோ-அப்கள், சைட் விசிட்கள், வென்ற லீட்கள் பற்றிக் கேட்கலாம். சில உதாரணங்கள் திரையில்.', items }
+    : { text: 'You can ask about these (in English, Tamil or Tanglish):', speech: 'You can ask about leads, calls, talk time, follow-ups, site visits and won leads. Some examples are on screen.', items };
+}
+
+export const thanks = (lang: AssistantLang): Answer => same(lang === 'ta' ? 'நன்றி! வேறு ஏதாவது தெரிய வேண்டுமா?' : "You're welcome! Anything else?");
+export const bye = (lang: AssistantLang): Answer => same(lang === 'ta' ? 'சரி, பிறகு சந்திப்போம்!' : 'Bye! Ask any time.');
+
+/** A count about leads only matching some filters: a second sentence saying so. */
+export function onlyFiltered(a: Answer, lang: AssistantLang, filters: string): Answer {
+  if (!filters) return a;
+  const note = lang === 'ta' ? ` (${filters} லீட்கள் மட்டும்.)` : ` (Only leads ${filters}.)`;
+  return { ...a, text: `${a.text}${note}`, speech: `${a.speech}${note}` };
 }
 
 // --- Leads ---------------------------------------------------------------------------------
@@ -144,6 +198,47 @@ export function leadsCreated(lang: AssistantLang, who: Subject, p: ParsedPeriod,
           ? `${who.name} got ${pl(total, 'new lead', 'new leads')} ${p.label.en}.`
           : `${cap(pl(total, 'new lead', 'new leads'))} came in ${p.label.en}.`;
   return same(head + tail, items);
+}
+
+export interface LeadRowLite {
+  leadId: string;
+  lead: string;
+  detail: string;
+}
+
+/**
+ * Leads matching filters (status, stage, source, product, size, city), for a person or the
+ * team, created (or closed, for won/lost statuses) in a period or at any time.
+ */
+export function leadsFiltered(
+  lang: AssistantLang,
+  who: Subject,
+  filters: string,
+  p: ParsedPeriod | null,
+  closed: boolean,
+  total: number,
+  rows: LeadRowLite[],
+  by?: { kind: 'source' | 'telecaller'; rows: Split[] },
+  list = false,
+): Answer {
+  const items = by ? by.rows.map((r) => ({ title: r.label, detail: lang === 'ta' ? `${n(r.count)} லீட்` : pl(r.count, 'lead', 'leads') })) : rows.map((r) => ({ title: r.lead, detail: r.detail, leadId: r.leadId }));
+  const names = rows.map((r) => r.lead);
+  if (lang === 'ta') {
+    const when = p ? `${p.label.ta} ${closed ? 'முடிந்த' : 'வந்த'} ` : '';
+    const whose = who.kind === 'self' ? 'உங்களிடம் ' : who.kind === 'person' ? `${taAt(who.name)} ` : '';
+    const what = `${filters ? `${filters} ` : ''}${when}`;
+    if (total === 0) return same(`${whose}${what}லீட்கள் எதுவும் இல்லை.`);
+    const head = `${whose}${what}${n(total)} லீட்கள் உள்ளன.`;
+    const tail = by ? ` ${by.kind === 'source' ? 'சோர்ஸ்' : 'டெலிகாலர்'} வாரியாக: ${split(by.rows)}.` : '';
+    return { text: head + tail, speech: list && !by ? `${head} ${firstThree(names, total, lang)}.` : head + tail, items };
+  }
+  const leads = pl(total, 'lead', 'leads');
+  const when = p ? ` ${closed ? 'closed' : 'created'} ${p.label.en}` : '';
+  const desc = `${filters ? ` ${filters}` : ''}${when}`;
+  if (total === 0) return same(who.kind === 'self' ? `You have no leads${desc}.` : who.kind === 'person' ? `${who.name} has no leads${desc}.` : `No leads${desc}.`);
+  const head = who.kind === 'self' ? `You have ${leads}${desc}.` : who.kind === 'person' ? `${who.name} has ${leads}${desc}.` : `${cap(leads)}${desc}.`;
+  const tail = by ? ` By ${by.kind}: ${split(by.rows)}.` : '';
+  return { text: head + tail, speech: list && !by ? `${head} ${firstThree(names, total, lang)}.` : head + tail, items };
 }
 
 export function leadsByLabel(lang: AssistantLang, who: Subject, kind: 'status' | 'construction', total: number, rows: Split[]): Answer {
@@ -307,8 +402,8 @@ export function salesSummary(lang: AssistantLang, who: Subject, p: ParsedPeriod,
   return { text: head, speech: `${head} ${rows.slice(0, 3).map(line).join('. ')}${rows.length > 3 ? (lang === 'ta' ? `. மேலும் ${n(rows.length - 3)} பேர் திரையில்.` : `. ${n(rows.length - 3)} more on screen.`) : '.'}`, items };
 }
 
-export function siteVisits(lang: AssistantLang, who: Subject, p: ParsedPeriod, total: number, byPerson?: Split[]): Answer {
-  const items = byPerson?.map((r) => ({ title: r.label, detail: lang === 'ta' ? `${n(r.count)} விசிட்` : pl(r.count, 'visit', 'visits') }));
+export function siteVisits(lang: AssistantLang, who: Subject, p: ParsedPeriod, total: number, byPerson?: Split[], visitRows?: AnswerItem[]): Answer {
+  const items = byPerson?.map((r) => ({ title: r.label, detail: lang === 'ta' ? `${n(r.count)} விசிட்` : pl(r.count, 'visit', 'visits') })) ?? visitRows;
   const tail = byPerson?.length && total > 0 ? (lang === 'ta' ? ` நபர் வாரியாக: ${split(byPerson)}.` : ` By salesperson: ${split(byPerson)}.`) : '';
   if (lang === 'ta') {
     const subj = who.kind === 'self' ? 'நீங்கள்' : who.kind === 'person' ? taName(who.name) : 'டீம் மொத்தம்';

@@ -73,62 +73,63 @@ model UserPermission {
 }
 
 model User {
-  libraryFiles         LibraryFile[]      @relation("LibraryFileUploader")
-  id                   String             @id @default(uuid()) @db.Uuid
-  email                String             @unique
-  passwordHash         String             @map("password_hash")
-  fullName             String             @map("full_name")
+  libraryFiles         LibraryFile[]       @relation("LibraryFileUploader")
+  id                   String              @id @default(uuid()) @db.Uuid
+  email                String              @unique
+  passwordHash         String              @map("password_hash")
+  fullName             String              @map("full_name")
   phone                String?
-  isActive             Boolean            @default(true) @map("is_active")
+  isActive             Boolean             @default(true) @map("is_active")
   // Round-robin lead assignment: admin's on/off switch (only matters with the
   // leads.auto_assign tag) and when this user last received an auto-assigned lead.
-  autoAssignEnabled    Boolean            @default(true) @map("auto_assign_enabled")
-  lastAutoAssignedAt   DateTime?          @map("last_auto_assigned_at")
-  roleId               String             @map("role_id") @db.Uuid
-  role                 Role               @relation(fields: [roleId], references: [id])
+  autoAssignEnabled    Boolean             @default(true) @map("auto_assign_enabled")
+  lastAutoAssignedAt   DateTime?           @map("last_auto_assigned_at")
+  roleId               String              @map("role_id") @db.Uuid
+  role                 Role                @relation(fields: [roleId], references: [id])
   permissionOverrides  UserPermission[]
   revokedTokens        RevokedToken[]
-  assignedLeads        Lead[]             @relation("LeadAssignee")
-  createdLeads         Lead[]             @relation("LeadCreator")
-  createdFollowUps     FollowUp[]         @relation("FollowUpCreator")
-  salesOrders          SalesOrder[]       @relation("OrderSalesperson")
-  createdSalesOrders   SalesOrder[]       @relation("OrderCreator")
-  recordedPayments     Payment[]          @relation("PaymentRecorder")
-  createdPurchases     Purchase[]         @relation("PurchaseCreator")
-  vendorPayments       VendorPayment[]    @relation("VendorPaymentRecorder")
-  stockMovements       StockMovement[]    @relation("StockMovementCreator")
-  installations        Installation[]     @relation("InstallationAssignee")
-  createdInstallations Installation[]     @relation("InstallationCreator")
-  serviceJobs          ServiceJob[]       @relation("ServiceJobAssignee")
-  createdServiceJobs   ServiceJob[]       @relation("ServiceJobCreator")
-  serviceFollowUps     ServiceFollowUp[]  @relation("ServiceFollowUpCreator")
-  siteVisits           SiteVisit[]        @relation("SiteVisitPerson")
-  createdSiteVisits    SiteVisit[]        @relation("SiteVisitCreator")
-  leaveApplications    LeaveApplication[] @relation("LeaveApplicant")
-  leaveDecisions       LeaveApplication[] @relation("LeaveDecider")
-  absences             Absence[]          @relation("AbsentEmployee")
-  recordedAbsences     Absence[]          @relation("AbsenceRecorder")
-  allowances           Allowance[]        @relation("AllowanceEmployee")
-  submittedAllowances  Allowance[]        @relation("AllowanceSubmitter")
-  decidedAllowances    Allowance[]        @relation("AllowanceDecider")
-  createdApiKeys       ApiKey[]           @relation("ApiKeyCreator")
-  workedLeads          Lead[]             @relation("LeadTelecaller")
-  qualifiedLeads       Lead[]             @relation("LeadQualifier")
-  callLogs             CallLog[]          @relation("CallLogCaller")
-  leadActivities       LeadActivity[]     @relation("LeadActivityUser")
-  leadNotes            LeadNote[]         @relation("LeadNoteAuthor")
-  leadVoiceNotes       LeadVoiceNote[]    @relation("LeadVoiceNoteAuthor")
+  assignedLeads        Lead[]              @relation("LeadAssignee")
+  createdLeads         Lead[]              @relation("LeadCreator")
+  createdFollowUps     FollowUp[]          @relation("FollowUpCreator")
+  salesOrders          SalesOrder[]        @relation("OrderSalesperson")
+  createdSalesOrders   SalesOrder[]        @relation("OrderCreator")
+  recordedPayments     Payment[]           @relation("PaymentRecorder")
+  createdPurchases     Purchase[]          @relation("PurchaseCreator")
+  vendorPayments       VendorPayment[]     @relation("VendorPaymentRecorder")
+  stockMovements       StockMovement[]     @relation("StockMovementCreator")
+  installations        Installation[]      @relation("InstallationAssignee")
+  createdInstallations Installation[]      @relation("InstallationCreator")
+  serviceJobs          ServiceJob[]        @relation("ServiceJobAssignee")
+  createdServiceJobs   ServiceJob[]        @relation("ServiceJobCreator")
+  serviceFollowUps     ServiceFollowUp[]   @relation("ServiceFollowUpCreator")
+  siteVisits           SiteVisit[]         @relation("SiteVisitPerson")
+  createdSiteVisits    SiteVisit[]         @relation("SiteVisitCreator")
+  leaveApplications    LeaveApplication[]  @relation("LeaveApplicant")
+  leaveDecisions       LeaveApplication[]  @relation("LeaveDecider")
+  absences             Absence[]           @relation("AbsentEmployee")
+  recordedAbsences     Absence[]           @relation("AbsenceRecorder")
+  allowances           Allowance[]         @relation("AllowanceEmployee")
+  submittedAllowances  Allowance[]         @relation("AllowanceSubmitter")
+  decidedAllowances    Allowance[]         @relation("AllowanceDecider")
+  createdApiKeys       ApiKey[]            @relation("ApiKeyCreator")
+  workedLeads          Lead[]              @relation("LeadTelecaller")
+  qualifiedLeads       Lead[]              @relation("LeadQualifier")
+  callLogs             CallLog[]           @relation("CallLogCaller")
+  leadActivities       LeadActivity[]      @relation("LeadActivityUser")
+  leadNotes            LeadNote[]          @relation("LeadNoteAuthor")
+  leadVoiceNotes       LeadVoiceNote[]     @relation("LeadVoiceNoteAuthor")
   deviceCalls          DeviceCall[]
-  notifications        Notification[]     @relation("NotificationRecipient")
+  notifications        Notification[]      @relation("NotificationRecipient")
   // Admin -> Users history: what was done to this user, and what this user did to others.
-  auditEvents          UserAuditEvent[]   @relation("UserAuditTarget")
-  auditActions         UserAuditEvent[]   @relation("UserAuditActor")
-  assistantQuestions   AssistantQuestion[]
-  lastLoginAt          DateTime?          @map("last_login_at")
+  auditEvents          UserAuditEvent[]    @relation("UserAuditTarget")
+  auditActions         UserAuditEvent[]    @relation("UserAuditActor")
+  assistantMeaningsSet AssistantQuestion[] @relation("AssistantMeaningSetter")
+  assistantQuestions   AssistantQuestion[] @relation("AssistantAsker")
+  lastLoginAt          DateTime?           @map("last_login_at")
   // When this person's phone last checked in for call sync (only happens with call tracking on).
-  callSyncSeenAt       DateTime?          @map("call_sync_seen_at")
-  createdAt            DateTime           @default(now()) @map("created_at")
-  updatedAt            DateTime           @updatedAt @map("updated_at")
+  callSyncSeenAt       DateTime?           @map("call_sync_seen_at")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
 
   @@index([roleId])
   @@map("users")
@@ -198,65 +199,65 @@ enum FollowUpOutcome {
 }
 
 model Lead {
-  id              String           @id @default(uuid()) @db.Uuid
+  id                  String             @id @default(uuid()) @db.Uuid
   // Optional: many enquiries arrive as just a WhatsApp number. Screens show the
   // phone until someone adds a name. The phone is the one required field.
-  name            String?
-  phone           String
-  email           String?
-  city            String?
-  source          LeadSource
+  name                String?
+  phone               String
+  email               String?
+  city                String?
+  source              LeadSource
   // Null = not known yet (e.g. a Meta lead with just name and phone); the telecaller fills it in.
-  productInterest ProductInterest? @map("product_interest")
+  productInterest     ProductInterest?   @map("product_interest")
   // Sump size the customer is interested in, if known (litres). Null for microbes.
-  sumpSizeLitres  Int?             @map("sump_size_litres")
-  status          LeadStatus       @default(NEW)
+  sumpSizeLitres      Int?               @map("sump_size_litres")
+  status              LeadStatus         @default(NEW)
   // The configurable pipeline stage people see and move (admin-managed). `status`
   // above stays the fixed phase all logic runs on; a database trigger keeps the
   // two consistent (see the pipeline_stages migration).
-  stageId         String?          @map("stage_id") @db.Uuid
-  stage           PipelineStage?   @relation(fields: [stageId], references: [id])
+  stageId             String?            @map("stage_id") @db.Uuid
+  stage               PipelineStage?     @relation(fields: [stageId], references: [id])
   // Where the customer's building is (Planning, Foundation, ...). Independent of the lead status;
   // null = "Not known". Only a label: it never changes who has the lead.
   constructionStageId String?            @map("construction_stage_id") @db.Uuid
   constructionStage   ConstructionStage? @relation(fields: [constructionStageId], references: [id])
-  notes           String?
+  notes               String?
   // Where it came from in more detail, e.g. "Import: march-leads.xlsx",
   // "API key: Website form", "Meta lead form 123 (leadgen 456)".
-  sourceDetail    String?          @map("source_detail")
+  sourceDetail        String?            @map("source_detail")
   // Id in the system it came from ("meta:leadgen:456", "api:<key>:<id>"), so a
   // re-sent submission is recognised instead of creating a second lead.
-  externalRef     String?          @unique @map("external_ref")
+  externalRef         String?            @unique @map("external_ref")
   // Null = unassigned; only users with leads.read_all can see those.
-  assignedToId    String?          @map("assigned_to_id") @db.Uuid
-  assignedTo      User?            @relation("LeadAssignee", fields: [assignedToId], references: [id])
+  assignedToId        String?            @map("assigned_to_id") @db.Uuid
+  assignedTo          User?              @relation("LeadAssignee", fields: [assignedToId], references: [id])
   // True when the round-robin picked the assignee (import, API, Meta); cleared on manual reassignment.
-  autoAssigned    Boolean          @default(false) @map("auto_assigned")
+  autoAssigned        Boolean            @default(false) @map("auto_assigned")
   // The telecaller who received and worked the lead. Kept after it is handed to
   // sales, so telecaller scorecards (received, qualified, conversion) stay right.
-  telecallerId    String?          @map("telecaller_id") @db.Uuid
-  telecaller      User?            @relation("LeadTelecaller", fields: [telecallerId], references: [id])
+  telecallerId        String?            @map("telecaller_id") @db.Uuid
+  telecaller          User?              @relation("LeadTelecaller", fields: [telecallerId], references: [id])
   // Set when a telecaller qualifies the lead and hands it to sales.
-  qualifiedAt     DateTime?        @map("qualified_at")
-  qualifiedById   String?          @map("qualified_by_id") @db.Uuid
-  qualifiedBy     User?            @relation("LeadQualifier", fields: [qualifiedById], references: [id])
-  calls           CallLog[]
-  deviceCalls     DeviceCall[]
-  activities      LeadActivity[]
+  qualifiedAt         DateTime?          @map("qualified_at")
+  qualifiedById       String?            @map("qualified_by_id") @db.Uuid
+  qualifiedBy         User?              @relation("LeadQualifier", fields: [qualifiedById], references: [id])
+  calls               CallLog[]
+  deviceCalls         DeviceCall[]
+  activities          LeadActivity[]
   // The shared notes thread the telecaller, salesperson and admin all see.
-  sharedNotes     LeadNote[]
+  sharedNotes         LeadNote[]
   // Recorded voice notes (audio only, no transcription).
-  voiceNotes      LeadVoiceNote[]
-  notifications   Notification[]
-  siteVisits      SiteVisit[]
-  createdById     String           @map("created_by_id") @db.Uuid
-  createdBy       User             @relation("LeadCreator", fields: [createdById], references: [id])
+  voiceNotes          LeadVoiceNote[]
+  notifications       Notification[]
+  siteVisits          SiteVisit[]
+  createdById         String             @map("created_by_id") @db.Uuid
+  createdBy           User               @relation("LeadCreator", fields: [createdById], references: [id])
   // Set when the lead enters WON / LOST, cleared if it is reopened.
-  closedAt        DateTime?        @map("closed_at")
-  followUps       FollowUp[]
-  salesOrder      SalesOrder?
-  createdAt       DateTime         @default(now()) @map("created_at")
-  updatedAt       DateTime         @updatedAt @map("updated_at")
+  closedAt            DateTime?          @map("closed_at")
+  followUps           FollowUp[]
+  salesOrder          SalesOrder?
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
 
   @@index([assignedToId, status])
   @@index([createdAt])
@@ -629,17 +630,17 @@ model SiteVisit {
 
 // One call a telecaller (or salesperson) made to a lead, with its outcome.
 model CallLog {
-  id       String      @id @default(uuid()) @db.Uuid
-  leadId   String      @map("lead_id") @db.Uuid
-  lead     Lead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
-  callerId String      @map("caller_id") @db.Uuid
-  caller   User        @relation("CallLogCaller", fields: [callerId], references: [id])
-  outcome  CallOutcome
-  note     String?
-  calledAt DateTime    @default(now()) @map("called_at")
+  id           String      @id @default(uuid()) @db.Uuid
+  leadId       String      @map("lead_id") @db.Uuid
+  lead         Lead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  callerId     String      @map("caller_id") @db.Uuid
+  caller       User        @relation("CallLogCaller", fields: [callerId], references: [id])
+  outcome      CallOutcome
+  note         String?
+  calledAt     DateTime    @default(now()) @map("called_at")
   // When the app opened the dialer for this call (the after-call update sheet sends it),
   // so the phone's own record of the call can be matched to this outcome.
-  placedAt DateTime?   @map("placed_at")
+  placedAt     DateTime?   @map("placed_at")
   // The real call from the phone's call log (direction, duration), once call sync finds it.
   syncedCallId String?     @unique @map("synced_call_id") @db.Uuid
   syncedCall   DeviceCall? @relation(fields: [syncedCallId], references: [id], onDelete: SetNull)
@@ -997,20 +998,20 @@ enum FileCategory {
 // them to WhatsApp messages as links; the file is served publicly at
 // /api/v1/f/<token>, so the token is long and random (unguessable).
 model LibraryFile {
-  id           String       @id @default(uuid()) @db.Uuid
-  token        String       @unique
+  id           String            @id @default(uuid()) @db.Uuid
+  token        String            @unique
   title        String
-  category     FileCategory @default(OTHER)
-  mimeType     String       @map("mime_type")
-  sizeBytes    Int          @map("size_bytes")
-  originalName String       @map("original_name")
+  category     FileCategory      @default(OTHER)
+  mimeType     String            @map("mime_type")
+  sizeBytes    Int               @map("size_bytes")
+  originalName String            @map("original_name")
   // Name on disk inside FILE_STORAGE_DIR (token + extension).
-  storedName   String       @map("stored_name")
-  uploadedById String?      @map("uploaded_by_id") @db.Uuid
-  uploadedBy   User?        @relation("LibraryFileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  storedName   String            @map("stored_name")
+  uploadedById String?           @map("uploaded_by_id") @db.Uuid
+  uploadedBy   User?             @relation("LibraryFileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
   // Message templates that send this file with them.
   templates    MessageTemplate[] @relation("TemplateFiles")
-  createdAt    DateTime     @default(now()) @map("created_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
 
   @@index([category, title])
   @@map("library_files")
@@ -1054,14 +1055,26 @@ model UserAuditEvent {
 // (Admin -> Assistant questions) and new question types can be added. Only unanswered
 // questions are stored: the text, its language, the asker's role and when.
 model AssistantQuestion {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String?  @map("user_id") @db.Uuid
-  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  roleKey   String   @map("role_key")
-  language  String
-  text      String
-  createdAt DateTime @default(now()) @map("created_at")
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String?   @map("user_id") @db.Uuid
+  user           User?     @relation("AssistantAsker", fields: [userId], references: [id], onDelete: SetNull)
+  roleKey        String    @map("role_key")
+  language       String
+  text           String
+  // Sorted words: the same phrasing in any order shares a key (and a taught meaning).
+  key            String?
+  // "unknown" (refused, examples shown) or "choices" ("Did you mean" shown).
+  outcome        String    @default("unknown")
+  // How the engine read it at the time: decision, tokens, scored meanings.
+  understood     Json?
+  // What an admin says it meant, as a question the engine understands.
+  meaning        String?
+  meaningSetAt   DateTime? @map("meaning_set_at")
+  meaningSetById String?   @map("meaning_set_by_id") @db.Uuid
+  meaningSetBy   User?     @relation("AssistantMeaningSetter", fields: [meaningSetById], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now()) @map("created_at")
 
   @@index([createdAt])
+  @@index([key])
   @@map("assistant_questions")
 }

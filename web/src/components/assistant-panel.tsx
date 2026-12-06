@@ -259,6 +259,7 @@ function AssistantPanel({ onClose }: { onClose: () => void }) {
                   </button>
                 )}
               </div>
+              {reply.understood && <p className="mt-1 text-xs text-neutral-500">{reply.lang === "ta" ? "புரிந்தது" : "Understood as"}: {reply.understood}</p>}
               {reply.items && reply.items.length > 0 && (
                 <ul className="mt-2 divide-y divide-neutral-100 dark:divide-neutral-800">
                   {reply.items.map((item, i) => {

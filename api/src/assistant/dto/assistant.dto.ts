@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 
 export class AskAssistantDto {
   @ApiProperty({ example: 'How many calls did I make today?', description: 'The question as heard or typed ("Hey Precon" is removed). English, Tamil or Tanglish.' })
@@ -29,4 +29,16 @@ export class UnansweredQueryDto {
   @Min(1)
   @Max(500)
   limit?: number;
+}
+
+export class SetMeaningDto {
+  @ApiProperty({
+    nullable: true,
+    example: 'Site visits by Prasath today',
+    description: 'What the question meant, worded so Precon understands it (one of the suggested meanings, or your own). null clears it.',
+  })
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(300)
+  meaning!: string | null;
 }

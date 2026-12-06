@@ -173,7 +173,7 @@ describe('intents in English, Tamil and Tanglish', () => {
       expect(parsed.intent === null || parsed.lookupGuess === true, q).toBe(true);
     }
     expect(ask('').intent).toBeNull();
-    expect(ask('how are you').intent).toBeNull();
+    expect(ask('how are you')).toMatchObject({ intent: null, decision: 'greeting' });
   });
 
   it('every example question shown to people is understood', () => {
@@ -266,7 +266,12 @@ describe('answers', () => {
     expect(unknown.speech).toBe('இதற்கு இன்னும் என்னால் பதில் சொல்ல முடியாது.');
     expect(unknown.items).toHaveLength(5);
     expect(A.cantAnswer('en', A.examples('en', true)).text).toBe("I can't answer that yet. Try asking:");
-    expect(A.whichPerson('en', 'kavya', ['Kavya R', 'Kavya S']).text).toBe('I know more than one "kavya": Kavya R, Kavya S. Please say the full name.');
+    const which = A.whichPerson('en', 'kavya', [
+      { name: 'Kavya R', ask: 'Calls by Kavya R today' },
+      { name: 'Kavya S', ask: 'Calls by Kavya S today' },
+    ]);
+    expect(which.text).toBe('I know more than one "kavya". Which one?');
+    expect(which.items?.map((i) => i.title)).toEqual(['Calls by Kavya R today', 'Calls by Kavya S today']);
   });
 });
 

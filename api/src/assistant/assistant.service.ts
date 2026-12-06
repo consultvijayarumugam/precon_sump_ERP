@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { AccessControlService } from '../access-control/access-control.service.js';
 import type { AuthenticatedUser } from '../access-control/authenticated-user.js';
 import { PERMISSIONS } from '../access-control/permission-catalog.js';
@@ -13,7 +13,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { OPEN_STATUSES } from '../workflow/lead-actions.service.js';
 import * as A from './assistant-answers.js';
 import { defaultPeriod, type ParsedPeriod } from './assistant-dates.js';
-import { parseQuestion, type Intent, type ParsedQuestion, type Person } from './assistant-intents.js';
+import { describe, filterWords, parseQuestion, phrasingKey, type Intent, type LeadFilters, type ParsedQuestion, type Vocabulary } from './assistant-intents.js';
 import { hasTamil, tamilSingular, wordMatchesName, type AssistantLang } from './assistant-text.js';
 
 /** How many rows a list answer shows on screen (the count is always the full number). */
@@ -23,7 +23,7 @@ const NOT_UPDATED_DAYS = 7;
 
 /** Intents whose usual period is this month (the rest default to today, or have no period). */
 const MONTHLY: Intent[] = ['won', 'sales_summary'];
-const NO_PERIOD: Intent[] = ['followups_overdue', 'not_called', 'calls_not_updated', 'leads_by_status', 'leads_by_construction', 'lead_lookup'];
+const NO_PERIOD: Intent[] = ['followups_overdue', 'not_called', 'calls_not_updated', 'leads_by_status', 'leads_by_construction', 'lead_lookup', 'leads'];
 
 const SOURCE_WORDS: Record<LeadSource, string> = {
   META: 'Meta (Facebook)',
@@ -35,11 +35,25 @@ const SOURCE_WORDS: Record<LeadSource, string> = {
   WHATSAPP: 'WhatsApp',
 };
 
+/** How long the live names (team, statuses, stages, cities) are reused before reading them again. */
+const VOCAB_TTL_MS = 30_000;
+/** At most this many leads are matched when filters narrow calls, follow-ups or visits to some leads. */
+const FILTER_LEAD_CAP = 10_000;
+
+export type ReplyKind = 'answer' | 'choices' | 'unknown' | 'greeting' | 'help' | 'thanks' | 'bye' | 'refusal' | 'which_person';
+
 export interface AssistantReply extends A.Answer {
   lang: AssistantLang;
   intent: Intent | null;
+  /**
+   * True for a data answer. False for everything else (choices, help, unknown...): the rows
+   * are then questions to ask by tapping them (this is how older apps show "Did you mean").
+   */
   answered: boolean;
+  kind: ReplyKind;
   question: string;
+  /** What was understood, said back ("Site visits by Prasath today"). */
+  understood: string | null;
   period: { from: string; to: string; label: string } | null;
 }
 
@@ -51,11 +65,18 @@ interface Target {
   role: string | null;
 }
 
+/** What is stored with an unanswered question: how the engine read it. */
+interface Understood {
+  decision: string;
+  tokens: string[];
+  choices: { intent: string; score: number; en: string }[];
+}
+
 /**
  * The "Precon" assistant's question engine. Read-only: every intent runs a fixed query
  * written here, scoped to what the asker may see (their own numbers and leads, or
- * everything for an admin). The question text is only ever matched against word lists;
- * it never becomes part of a query except as a bound search value for a lead's name/phone.
+ * everything for an admin). The question text is only ever matched against word lists and
+ * live names; it never becomes part of a query except as bound values (ids, names, phone).
  */
 @Injectable()
 export class AssistantService {
@@ -64,89 +85,201 @@ export class AssistantService {
     private readonly access: AccessControlService,
   ) {}
 
+  private vocabCache: { at: number; vocab: Vocabulary } | null = null;
+
   /** leads.read_all = sees every lead and every person (admin); everyone else sees their own. */
   private isAdmin = (user: AuthenticatedUser) => user.permissions.includes(PERMISSIONS.LEADS_READ_ALL);
 
-  private team(): Promise<Person[]> {
-    return this.prisma.user.findMany({ where: { isActive: true }, orderBy: { fullName: 'asc' }, select: { id: true, fullName: true, role: { select: { key: true } } } });
+  private roleKind(user: AuthenticatedUser): A.RoleKind {
+    if (this.isAdmin(user)) return 'admin';
+    return user.role.key === 'sales' || user.permissions.includes(PERMISSIONS.LEADS_RECEIVE_QUALIFIED) ? 'sales' : 'telecaller';
+  }
+
+  /** The live names the engine matches against. */
+  async vocabulary(): Promise<Vocabulary> {
+    if (this.vocabCache && Date.now() - this.vocabCache.at < VOCAB_TTL_MS) return this.vocabCache.vocab;
+    const [team, stages, construction, cities] = await Promise.all([
+      this.prisma.user.findMany({ where: { isActive: true }, orderBy: { fullName: 'asc' }, select: { id: true, fullName: true, role: { select: { key: true } } } }),
+      this.prisma.pipelineStage.findMany({ where: { isActive: true }, orderBy: { position: 'asc' }, select: { id: true, name: true, phase: true } }),
+      this.prisma.constructionStage.findMany({ orderBy: { position: 'asc' }, select: { id: true, name: true } }),
+      this.prisma.lead.groupBy({ by: ['city'], where: { city: { not: null } }, _count: { _all: true }, orderBy: { _count: { city: 'desc' } }, take: 500 }),
+    ]);
+    const vocab: Vocabulary = {
+      team,
+      stages: stages.map((st) => ({ id: st.id, name: st.name, phase: st.phase })),
+      construction,
+      cities: cities.map((c) => c.city!.trim()).filter(Boolean),
+    };
+    this.vocabCache = { at: Date.now(), vocab };
+    return vocab;
   }
 
   examples(user: AuthenticatedUser, lang: AssistantLang) {
-    return { lang, examples: A.examples(lang, this.isAdmin(user)) };
+    return { lang, examples: A.examples(lang, this.roleKind(user)) };
+  }
+
+  /** A phrasing an admin taught ("this question means ..."): same words in any order. */
+  private async taught(text: string): Promise<string | null> {
+    const row = await this.prisma.assistantQuestion.findFirst({
+      where: { key: phrasingKey(text), meaning: { not: null } },
+      orderBy: { meaningSetAt: 'desc' },
+      select: { meaning: true },
+    });
+    return row?.meaning ?? null;
   }
 
   async ask(user: AuthenticatedUser, text: string, chosen: AssistantLang, now: Date = new Date()): Promise<AssistantReply> {
-    const q = parseQuestion(text, chosen, await this.team(), now);
+    const vocab = await this.vocabulary();
+    let q = parseQuestion(text, chosen, vocab, now);
+    const meaning = await this.taught(text);
+    if (meaning) q = { ...parseQuestion(meaning, q.lang, vocab, now), text: q.text, lang: q.lang };
     const admin = this.isAdmin(user);
-    const period = q.intent && !NO_PERIOD.includes(q.intent) ? (q.period ?? defaultPeriod(q.intent && MONTHLY.includes(q.intent) ? 'this_month' : 'today', now)) : null;
-    const reply = (answer: A.Answer, answered = true): AssistantReply => ({
-      ...answer,
-      ...(q.lang === 'ta' ? { text: tamilSingular(answer.text), speech: tamilSingular(answer.speech) } : {}),
-      lang: q.lang,
-      intent: answered ? q.intent : null,
-      answered,
-      question: q.text,
-      period: period ? { from: period.from, to: period.to, label: period.label[q.lang] } : null,
-    });
+    const role = this.roleKind(user);
+    const lang = q.lang;
 
-    if (!q.intent) return reply(await this.unknown(user, q, admin), false);
-    if (q.intent === 'lead_lookup') {
-      const answer = await this.lookup(user, q);
-      return answer ? reply(answer) : reply(await this.unknown(user, q, admin), false);
+    const periodOf = (intent: Intent): ParsedPeriod | null => {
+      if (intent === 'leads') return q.period ?? (q.tokens.includes('created') ? defaultPeriod('today', now) : null);
+      if (NO_PERIOD.includes(intent)) return null;
+      return q.period ?? defaultPeriod(MONTHLY.includes(intent) ? 'this_month' : 'today', now);
+    };
+    const reply = (answer: A.Answer, kind: ReplyKind, understood: string | null = null, intent: Intent | null = null): AssistantReply => {
+      const period = intent ? periodOf(intent) : null;
+      return {
+        ...answer,
+        ...(lang === 'ta' ? { text: tamilSingular(answer.text), speech: tamilSingular(answer.speech) } : {}),
+        lang,
+        intent,
+        answered: kind === 'answer',
+        kind,
+        question: q.text,
+        understood,
+        period: period ? { from: period.from, to: period.to, label: period.label[lang] } : null,
+      };
+    };
+    const firstName = user.fullName.split(/\s+/)[0];
+    const refusal = () => reply(A.onlyYourOwn(lang), 'refusal');
+
+    switch (q.decision) {
+      case 'greeting':
+        return reply(A.greeting(lang, firstName, A.examples(lang, role)), 'greeting');
+      case 'help':
+        return reply(A.help(lang, A.helpExamples(lang, role)), 'help');
+      case 'thanks':
+        return reply(A.thanks(lang), 'thanks');
+      case 'bye':
+        return reply(A.bye(lang), 'bye');
+      case 'unknown':
+        return reply(await this.unknown(user, q, role), 'unknown');
     }
-    if (q.ambiguous) return reply(A.whichPerson(q.lang, q.ambiguous.word, q.ambiguous.people.map((p) => p.fullName)));
+
+    // About someone else: admins only, whatever the meaning.
+    const named = q.people[0];
+    if (!admin && ((named && named.id !== user.id) || q.ambiguous?.people.every((p) => p.id !== user.id))) return refusal();
+
+    if (q.decision === 'choices') {
+      const usable = q.candidates.filter((c) => admin || c.intent !== 'top');
+      if (usable.length === 0) return refusal();
+      await this.log(user, q, 'choices');
+      return reply(A.didYouMean(lang, usable.map((c) => describe(q, c, lang))), 'choices');
+    }
+
+    const best = q.candidates[0];
+    if (q.ambiguous && best.intent !== 'lead_lookup') {
+      const choices = q.ambiguous.people.map((p) => ({ name: p.fullName, ask: describe(q, best, lang, p) }));
+      return reply(A.whichPerson(lang, q.ambiguous.word, choices), 'which_person');
+    }
+    if (best.intent === 'lead_lookup') {
+      const answer = await this.lookup(user, q);
+      if (answer) return reply(answer, 'answer', null, 'lead_lookup');
+      // Not a lead's name after all: the next closest meanings, or unknown.
+      const others = q.candidates.filter((c) => !c.guess && c.intent !== 'lead_lookup' && (admin || c.intent !== 'top'));
+      if (others.length) {
+        await this.log(user, q, 'choices');
+        return reply(A.didYouMean(lang, others.map((c) => describe(q, c, lang))), 'choices');
+      }
+      return reply(await this.unknown(user, q, role), 'unknown');
+    }
 
     // Whose numbers: a named person (admins only), the asker, or (admins) the whole team.
-    const named = q.people[0];
     let target: Target;
     if (named && named.id !== user.id) {
-      if (!admin) return reply(A.onlyYourOwn(q.lang));
       target = { who: { kind: 'person', name: named.fullName }, id: named.id, role: named.role.key };
     } else if (named || q.self || !admin) {
-      if (!admin && q.team && !q.self) return reply(A.onlyYourOwn(q.lang));
+      if (!admin && q.team && !q.self) return refusal();
       target = { who: { kind: 'self' }, id: user.id, role: user.role.key };
     } else {
       target = { who: { kind: 'team' }, id: null, role: null };
     }
-    if (q.intent === 'top' && !admin) return reply(A.onlyYourOwn(q.lang));
+    if (best.intent === 'top' && !admin) return refusal();
 
-    const p = period!;
-    switch (q.intent) {
+    const intent = best.intent;
+    const p = periodOf(intent);
+    const understood = describe(q, best, lang);
+    const answer = await this.answer(user, q, intent, target, p, now);
+    return reply(answer, 'answer', understood, intent);
+  }
+
+  private async answer(user: AuthenticatedUser, q: ParsedQuestion, intent: Intent, t: Target, p: ParsedPeriod | null, now: Date): Promise<A.Answer> {
+    const lang = q.lang;
+    const filtered = this.hasFilters(q.filters) && !['leads', 'leads_created'].includes(intent);
+    const ids = filtered ? await this.filteredLeadIds(user, q.filters) : null;
+    const note = (a: A.Answer) => (filtered ? A.onlyFiltered(a, lang, filterWords(q.filters, lang)) : a);
+    switch (intent) {
       case 'leads_created':
-        return reply(await this.leadsCreated(user, q, target, p));
+      case 'leads':
+        return this.leads(user, q, t, p);
       case 'leads_by_status':
-        return reply(await this.leadsByStatus(user, q.lang, target));
+        return note(await this.leadsByStatus(user, lang, t, ids));
       case 'leads_by_construction':
-        return reply(await this.leadsByConstruction(user, q.lang, target));
+        return note(await this.leadsByConstruction(user, lang, t, ids));
       case 'followups_due':
-        return reply(await this.followUps(q.lang, target, { kind: 'due', period: p }, now));
+        return note(await this.followUps(lang, t, { kind: 'due', period: p! }, now, ids));
       case 'followups_overdue':
-        return reply(await this.followUps(q.lang, target, { kind: 'overdue' }, now));
+        return note(await this.followUps(lang, t, { kind: 'overdue' }, now, ids));
       case 'calls':
-        return reply(await this.calls(q.lang, target, p, q.metric ?? 'calls'));
+        return note(await this.calls(lang, t, p!, q.metric ?? 'calls', ids));
       case 'handed_over':
-        return reply(await this.handedOver(q.lang, target, p));
+        return note(await this.handedOver(lang, t, p!, ids));
       case 'sales_summary':
-        return reply(await this.salesSummary(q.lang, target, p, now));
+        return this.salesSummary(lang, t, p!, now);
       case 'site_visits':
-        return reply(await this.siteVisits(q.lang, target, p));
+        return note(await this.siteVisits(lang, t, p!, ids, q.list || t.who.kind !== 'team'));
       case 'won':
-        return reply(await this.won(user, q.lang, target, p));
+        return note(await this.won(user, lang, t, p!, ids));
       case 'not_called':
-        return reply(await this.notCalled(q.lang, target));
+        return note(await this.notCalled(lang, t, ids));
       case 'calls_not_updated':
-        return reply(await this.notUpdated(q.lang, target));
+        return note(await this.notUpdated(lang, t, ids));
       case 'top':
-        return reply(await this.top(q.lang, p, q.top ?? ['calls', 'won']));
+        return this.top(lang, p!, q.top ?? ['calls', 'won']);
+      case 'lead_lookup':
+        return (await this.lookup(user, q)) ?? A.leadMatches(lang, '', 0, []);
     }
   }
 
-  /** Unanswered: say so, offer examples, and keep the question for the admin's review list. */
-  private async unknown(user: AuthenticatedUser, q: ParsedQuestion, admin: boolean): Promise<A.Answer> {
+  private async log(user: AuthenticatedUser, q: ParsedQuestion, outcome: 'unknown' | 'choices') {
+    const understood: Understood = {
+      decision: q.decision,
+      tokens: q.tokens,
+      choices: q.candidates.map((c) => ({ intent: c.intent, score: c.score, en: describe(q, c, 'en') })),
+    };
     await this.prisma.assistantQuestion.create({
-      data: { userId: user.id, roleKey: user.role.key, language: q.lang, text: q.text.slice(0, 500) },
+      data: {
+        userId: user.id,
+        roleKey: user.role.key,
+        language: q.lang,
+        text: q.text.slice(0, 500),
+        key: phrasingKey(q.text).slice(0, 500),
+        outcome,
+        understood: understood as unknown as Prisma.InputJsonValue,
+      },
     });
-    return A.cantAnswer(q.lang, A.examples(q.lang, admin));
+  }
+
+  /** Unanswered: say so, offer examples, and keep the question for the admin's review list. */
+  private async unknown(user: AuthenticatedUser, q: ParsedQuestion, role: A.RoleKind): Promise<A.Answer> {
+    await this.log(user, q, 'unknown');
+    return A.cantAnswer(q.lang, A.examples(q.lang, role));
   }
 
   // --- Filters ---------------------------------------------------------------------------------
@@ -173,26 +306,71 @@ export class AssistantService {
 
   // --- Intents -----------------------------------------------------------------------------------
 
-  private async leadsCreated(user: AuthenticatedUser, q: ParsedQuestion, t: Target, p: ParsedPeriod) {
-    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), { createdAt: this.range(p) }] };
-    const total = await this.prisma.lead.count({ where });
-    if (q.breakdown === 'source') {
-      const rows = await this.prisma.lead.groupBy({ by: ['source'], where, _count: { _all: true } });
-      const split = rows.map((r) => ({ label: SOURCE_WORDS[r.source], count: r._count._all })).sort((a, b) => b.count - a.count);
-      return A.leadsCreated(q.lang, t.who, p, total, { kind: 'source', rows: split });
-    }
-    if (q.breakdown === 'telecaller' && t.who.kind === 'team') {
-      const rows = await this.prisma.lead.groupBy({ by: ['telecallerId'], where, _count: { _all: true } });
-      const names = await this.names(rows.map((r) => r.telecallerId));
-      const none = q.lang === 'ta' ? 'டெலிகாலர் இல்லை' : 'No telecaller';
-      const split = rows.map((r) => ({ label: r.telecallerId ? (names.get(r.telecallerId) ?? '?') : none, count: r._count._all })).sort((a, b) => b.count - a.count);
-      return A.leadsCreated(q.lang, t.who, p, total, { kind: 'telecaller', rows: split });
-    }
-    return A.leadsCreated(q.lang, t.who, p, total);
+  /** Any lead filters (status, stage, source, product, size, city) in the question? */
+  private hasFilters(f: LeadFilters) {
+    return f.stages.length + f.construction.length + f.sources.length + f.sizes.length + f.cities.length > 0 || !!f.product;
   }
 
-  private async leadsByStatus(user: AuthenticatedUser, lang: AssistantLang, t: Target) {
-    const where = this.leadsOf(user, t);
+  /** The filters as a fixed, parameterised condition (ids and values only). */
+  private leadWhere(f: LeadFilters): Prisma.LeadWhereInput {
+    const and: Prisma.LeadWhereInput[] = [];
+    if (f.stages.length) and.push({ stageId: { in: f.stages.map((x) => x.id) } });
+    if (f.construction.length) and.push({ constructionStageId: { in: f.construction.map((x) => x.id) } });
+    if (f.sources.length) and.push({ source: { in: f.sources as LeadSource[] } });
+    if (f.product) and.push({ productInterest: f.product });
+    if (f.sizes.length) and.push({ sumpSizeLitres: { in: f.sizes } });
+    if (f.cities.length) and.push({ OR: f.cities.map((c) => ({ city: { equals: c, mode: 'insensitive' as const } })) });
+    return { AND: and };
+  }
+
+  /** The asker's leads matching the filters (to narrow calls, follow-ups and visits). */
+  private async filteredLeadIds(user: AuthenticatedUser, f: LeadFilters): Promise<string[]> {
+    const rows = await this.prisma.lead.findMany({ where: { AND: [leadScope(user), this.leadWhere(f)] }, select: { id: true }, take: FILTER_LEAD_CAP });
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * The one general lead query: count (and list) of leads for any mix of status, construction
+   * stage, source, product, size, city, person and date; or new leads by source / telecaller.
+   */
+  private async leads(user: AuthenticatedUser, q: ParsedQuestion, t: Target, p: ParsedPeriod | null) {
+    const f = q.filters;
+    const closed = f.stages.length > 0 && f.stages.every((st) => st.phase === 'WON' || st.phase === 'LOST');
+    const when: Prisma.LeadWhereInput = p ? (closed ? { closedAt: this.range(p) } : { createdAt: this.range(p) }) : {};
+    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), this.leadWhere(f), when] };
+    const [total, rows] = await Promise.all([
+      this.prisma.lead.count({ where }),
+      this.prisma.lead.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: LIST_LIMIT,
+        select: { id: true, name: true, phone: true, city: true, stage: { select: { name: true } }, assignedTo: { select: { fullName: true } } },
+      }),
+    ]);
+    let by: { kind: 'source' | 'telecaller'; rows: A.Split[] } | undefined;
+    if (q.breakdown === 'source') {
+      const g = await this.prisma.lead.groupBy({ by: ['source'], where, _count: { _all: true } });
+      by = { kind: 'source', rows: g.map((r) => ({ label: SOURCE_WORDS[r.source], count: r._count._all })).sort((a, b) => b.count - a.count) };
+    } else if (q.breakdown === 'telecaller' && t.who.kind === 'team') {
+      const g = await this.prisma.lead.groupBy({ by: ['telecallerId'], where, _count: { _all: true } });
+      const names = await this.names(g.map((r) => r.telecallerId));
+      const none = q.lang === 'ta' ? 'டெலிகாலர் இல்லை' : 'No telecaller';
+      by = { kind: 'telecaller', rows: g.map((r) => ({ label: r.telecallerId ? (names.get(r.telecallerId) ?? '?') : none, count: r._count._all })).sort((a, b) => b.count - a.count) };
+    }
+    // New leads with no filters keep their familiar sentence ("5 new leads came in today").
+    if (q.intent === 'leads_created' && !this.hasFilters(f) && p) {
+      return A.leadsCreated(q.lang, t.who, p, total, by);
+    }
+    const list = rows.map((r) => ({
+      leadId: r.id,
+      lead: leadLabel(r),
+      detail: [r.stage?.name, r.city, t.who.kind === 'team' ? r.assignedTo?.fullName : null].filter(Boolean).join(' · '),
+    }));
+    return A.leadsFiltered(q.lang, t.who, filterWords(f, q.lang), p, closed, total, list, by, q.list);
+  }
+
+  private async leadsByStatus(user: AuthenticatedUser, lang: AssistantLang, t: Target, ids: string[] | null) {
+    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), ids ? { id: { in: ids } } : {}] };
     const [rows, stages] = await Promise.all([
       this.prisma.lead.groupBy({ by: ['stageId'], where, _count: { _all: true } }),
       this.prisma.pipelineStage.findMany({ orderBy: { position: 'asc' }, select: { id: true, name: true } }),
@@ -203,8 +381,8 @@ export class AssistantService {
     return A.leadsByLabel(lang, t.who, 'status', total, split);
   }
 
-  private async leadsByConstruction(user: AuthenticatedUser, lang: AssistantLang, t: Target) {
-    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), { status: { in: OPEN_STATUSES } }] };
+  private async leadsByConstruction(user: AuthenticatedUser, lang: AssistantLang, t: Target, ids: string[] | null) {
+    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), { status: { in: OPEN_STATUSES } }, ids ? { id: { in: ids } } : {}] };
     const [rows, stages] = await Promise.all([
       this.prisma.lead.groupBy({ by: ['constructionStageId'], where, orderBy: { constructionStageId: 'asc' }, _count: { _all: true } }),
       this.prisma.constructionStage.findMany({ orderBy: { position: 'asc' }, select: { id: true, name: true } }),
@@ -215,11 +393,12 @@ export class AssistantService {
   }
 
   /** Pending follow-ups on the leads a person is responsible for (assigned to them). */
-  private async followUps(lang: AssistantLang, t: Target, mode: { kind: 'due'; period: ParsedPeriod } | { kind: 'overdue' }, now: Date) {
+  private async followUps(lang: AssistantLang, t: Target, mode: { kind: 'due'; period: ParsedPeriod } | { kind: 'overdue' }, now: Date, ids: string[] | null) {
     const where: Prisma.FollowUpWhereInput = {
       completedAt: null,
       scheduledAt: mode.kind === 'overdue' ? { lt: now } : this.range(mode.period),
       ...(t.id ? { lead: { assignedToId: t.id } } : {}),
+      ...(ids ? { leadId: { in: ids } } : {}),
     };
     const [total, rows] = await Promise.all([
       this.prisma.followUp.count({ where }),
@@ -234,10 +413,10 @@ export class AssistantService {
   }
 
   /** Calls logged with an outcome, plus the phone's own record (connected, talk-time) when call tracking is on. */
-  private async calls(lang: AssistantLang, t: Target, p: ParsedPeriod, metric: 'calls' | 'connected' | 'talk') {
+  private async calls(lang: AssistantLang, t: Target, p: ParsedPeriod, metric: 'calls' | 'connected' | 'talk', ids: string[] | null) {
     const range = this.range(p);
     const [logged, phone] = await Promise.all([
-      this.prisma.callLog.groupBy({ by: ['callerId'], where: { calledAt: range, ...(t.id ? { callerId: t.id } : {}) }, _count: { _all: true } }),
+      this.prisma.callLog.groupBy({ by: ['callerId'], where: { calledAt: range, ...(t.id ? { callerId: t.id } : {}), ...(ids ? { leadId: { in: ids } } : {}) }, _count: { _all: true } }),
       this.prisma.$queryRaw<{ user_id: string; calls: number; connected: number; talk: number }[]>`
         SELECT user_id::text AS user_id, count(*)::int AS calls,
                count(*) FILTER (WHERE duration_seconds > 0)::int AS connected,
@@ -245,10 +424,11 @@ export class AssistantService {
         FROM device_calls
         WHERE started_at >= ${range.gte} AND started_at < ${range.lt}
           ${t.id ? Prisma.sql`AND user_id = ${t.id}::uuid` : Prisma.empty}
+          ${ids ? Prisma.sql`AND lead_id = ANY(${ids}::uuid[])` : Prisma.empty}
         GROUP BY user_id`,
     ]);
-    const ids = [...new Set([...logged.map((r) => r.callerId), ...phone.map((r) => r.user_id)])];
-    const per = ids.map((id) => {
+    const people = [...new Set([...logged.map((r) => r.callerId), ...phone.map((r) => r.user_id)])];
+    const per = people.map((id) => {
       const l = logged.find((r) => r.callerId === id)?._count._all ?? 0;
       const d = phone.find((r) => r.user_id === id);
       return { id, logged: l, phoneCalls: d?.calls ?? 0, connected: d?.connected ?? 0, talkSeconds: d?.talk ?? 0 };
@@ -256,7 +436,7 @@ export class AssistantService {
     const sum = (k: 'logged' | 'phoneCalls' | 'connected' | 'talkSeconds') => per.reduce((s, r) => s + r[k], 0);
     const stats = { logged: sum('logged'), phoneCalls: sum('phoneCalls'), connected: sum('connected'), talkSeconds: sum('talkSeconds') };
     if (t.who.kind !== 'team') return A.calls(lang, t.who, p, metric, stats);
-    const names = await this.names(ids);
+    const names = await this.names(people);
     const byPerson = per
       .map((r) => ({ ...r, name: names.get(r.id) ?? '?' }))
       .sort((a, b) => (metric === 'calls' ? b.logged - a.logged : 0) || b.talkSeconds - a.talkSeconds || b.logged - a.logged);
@@ -264,14 +444,15 @@ export class AssistantService {
   }
 
   /** Telecallers hand leads over (qualifiedBy); salespeople receive them (assignedTo). */
-  private async handedOver(lang: AssistantLang, t: Target, p: ParsedPeriod) {
+  private async handedOver(lang: AssistantLang, t: Target, p: ParsedPeriod, ids: string[] | null) {
     const range = this.range(p);
+    const only = ids ? { id: { in: ids } } : {};
     if (t.who.kind !== 'team') {
       const receives = t.role === 'sales';
-      const total = await this.prisma.lead.count({ where: { qualifiedAt: range, ...(receives ? { assignedToId: t.id! } : { qualifiedById: t.id! }) } });
+      const total = await this.prisma.lead.count({ where: { qualifiedAt: range, ...only, ...(receives ? { assignedToId: t.id! } : { qualifiedById: t.id! }) } });
       return A.handedOver(lang, { ...t.who, as: receives ? 'sales' : 'telecaller' }, p, total);
     }
-    const rows = await this.prisma.lead.groupBy({ by: ['assignedToId'], where: { qualifiedAt: range }, _count: { _all: true } });
+    const rows = await this.prisma.lead.groupBy({ by: ['assignedToId'], where: { qualifiedAt: range, ...only }, _count: { _all: true } });
     const names = await this.names(rows.map((r) => r.assignedToId));
     const split = rows.map((r) => ({ label: r.assignedToId ? (names.get(r.assignedToId) ?? '?') : '?', count: r._count._all })).sort((a, b) => b.count - a.count);
     return A.handedOver(lang, t.who, p, split.reduce((s, r) => s + r.count, 0), split);
@@ -299,18 +480,25 @@ export class AssistantService {
     return A.salesSummary(lang, t.who, p, rows);
   }
 
-  private async siteVisits(lang: AssistantLang, t: Target, p: ParsedPeriod) {
-    const where: Prisma.SiteVisitWhereInput = { visitDate: this.dates(p), ...(t.id ? { personId: t.id } : {}) };
-    if (t.who.kind !== 'team') return A.siteVisits(lang, t.who, p, await this.prisma.siteVisit.count({ where }));
+  private async siteVisits(lang: AssistantLang, t: Target, p: ParsedPeriod, ids: string[] | null, list: boolean) {
+    const where: Prisma.SiteVisitWhereInput = { visitDate: this.dates(p), ...(t.id ? { personId: t.id } : {}), ...(ids ? { leadId: { in: ids } } : {}) };
+    if (t.who.kind !== 'team') {
+      const [total, rows] = await Promise.all([
+        this.prisma.siteVisit.count({ where }),
+        list ? this.prisma.siteVisit.findMany({ where, orderBy: [{ visitDate: 'desc' }, { createdAt: 'desc' }], take: LIST_LIMIT, select: { customerName: true, siteAddress: true, visitDate: true, leadId: true } }) : Promise.resolve([]),
+      ]);
+      const items = rows.map((r) => ({ title: r.customerName, detail: [A.dayText(r.visitDate, lang), r.siteAddress].filter(Boolean).join(' · '), ...(r.leadId ? { leadId: r.leadId } : {}) }));
+      return A.siteVisits(lang, t.who, p, total, undefined, items.length ? items : undefined);
+    }
     const rows = await this.prisma.siteVisit.groupBy({ by: ['personId'], where, _count: { _all: true } });
     const names = await this.names(rows.map((r) => r.personId));
     const split = rows.map((r) => ({ label: names.get(r.personId) ?? '?', count: r._count._all })).sort((a, b) => b.count - a.count);
-    return A.siteVisits(lang, t.who, p, split.reduce((s, r) => s + r.count, 0), split);
+    return A.siteVisits(lang, t.who, p, split.reduce((sum, r) => sum + r.count, 0), split);
   }
 
   /** Won leads closed in the period; revenue (order value) only while the operations modules are on. */
-  private async won(user: AuthenticatedUser, lang: AssistantLang, t: Target, p: ParsedPeriod) {
-    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), { status: 'WON', closedAt: this.range(p) }] };
+  private async won(user: AuthenticatedUser, lang: AssistantLang, t: Target, p: ParsedPeriod, ids: string[] | null) {
+    const where: Prisma.LeadWhereInput = { AND: [this.leadsOf(user, t), { status: 'WON', closedAt: this.range(p) }, ids ? { id: { in: ids } } : {}] };
     // Revenue is credited to the salesperson on the order: the team's total, or a salesperson's own.
     const revenueFor = t.who.kind === 'team' ? 'all' : t.role === 'sales' || (t.who.kind === 'self' && user.permissions.includes(PERMISSIONS.SALES_READ) && !user.permissions.includes(PERMISSIONS.LEADS_AUTO_ASSIGN)) ? t.id : null;
     const [total, rows, revenue] = await Promise.all([
@@ -339,8 +527,8 @@ export class AssistantService {
   }
 
   /** New leads with no call logged yet (the worklist's "not called"), oldest first. */
-  private async notCalled(lang: AssistantLang, t: Target) {
-    const where: Prisma.LeadWhereInput = { status: 'NEW', calls: { none: {} }, assignedToId: t.id ?? { not: null } };
+  private async notCalled(lang: AssistantLang, t: Target, ids: string[] | null) {
+    const where: Prisma.LeadWhereInput = { status: 'NEW', calls: { none: {} }, assignedToId: t.id ?? { not: null }, ...(ids ? { id: { in: ids } } : {}) };
     const [total, rows] = await Promise.all([
       this.prisma.lead.count({ where }),
       this.prisma.lead.findMany({ where, orderBy: { createdAt: 'asc' }, take: LIST_LIMIT, select: { id: true, name: true, phone: true, createdAt: true, assignedTo: { select: { fullName: true } } } }),
@@ -352,7 +540,7 @@ export class AssistantService {
    * Calls not updated: on an open lead assigned to them, the person tapped Call (in the last
    * week) and saved no outcome after it. The same rule as the worklist's marker.
    */
-  private async notUpdated(lang: AssistantLang, t: Target) {
+  private async notUpdated(lang: AssistantLang, t: Target, ids: string[] | null) {
     const rows = await this.prisma.$queryRaw<{ user_id: string; lead_id: string; at: Date }[]>`
       SELECT a.user_id::text AS user_id, a.lead_id::text AS lead_id, a.at
       FROM (
@@ -364,6 +552,7 @@ export class AssistantService {
           AND l.assigned_to_id = la.user_id
           AND l.status IN ('NEW', 'CONTACTED', 'QUALIFIED', 'QUOTED')
           ${t.id ? Prisma.sql`AND la.user_id = ${t.id}::uuid` : Prisma.empty}
+          ${ids ? Prisma.sql`AND la.lead_id = ANY(${ids}::uuid[])` : Prisma.empty}
         GROUP BY la.user_id, la.lead_id
       ) a
       WHERE NOT EXISTS (
@@ -473,13 +662,29 @@ export class AssistantService {
     };
   }
 
-  /** Admin review: the unanswered questions, newest first, and the most-asked ones. */
+  /**
+   * Admin review: the questions not answered straight away (unknown, or "Did you mean"),
+   * newest first, with how the engine read them then and how it reads them now, and the
+   * meaning an admin set; plus the most-asked ones.
+   */
   async unanswered(limit = 200) {
-    const [recent, repeated, total] = await Promise.all([
+    const [recent, repeated, total, vocab] = await Promise.all([
       this.prisma.assistantQuestion.findMany({
         orderBy: { createdAt: 'desc' },
         take: Math.min(Math.max(limit, 1), 500),
-        select: { id: true, text: true, language: true, roleKey: true, createdAt: true, user: { select: { id: true, fullName: true } } },
+        select: {
+          id: true,
+          text: true,
+          language: true,
+          roleKey: true,
+          outcome: true,
+          understood: true,
+          meaning: true,
+          meaningSetAt: true,
+          createdAt: true,
+          user: { select: { id: true, fullName: true } },
+          meaningSetBy: { select: { fullName: true } },
+        },
       }),
       this.prisma.$queryRaw<{ text: string; times: number; last_at: Date }[]>`
         SELECT min(text) AS text, count(*)::int AS times, max(created_at) AS last_at
@@ -489,8 +694,43 @@ export class AssistantService {
         ORDER BY times DESC, last_at DESC
         LIMIT 20`,
       this.prisma.assistantQuestion.count(),
+      this.vocabulary(),
     ]);
-    return { total, recent, repeated: repeated.map((r) => ({ text: r.text, times: r.times, lastAt: r.last_at })) };
+    return {
+      total,
+      recent: recent.map((r) => ({ ...r, now: this.readNow(r.meaning ?? r.text, r.language === 'ta' ? 'ta' : 'en', vocab) })),
+      repeated: repeated.map((r) => ({ text: r.text, times: r.times, lastAt: r.last_at })),
+    };
+  }
+
+  /** How the engine reads a question today: the decision and the meanings, as questions to pick from. */
+  private readNow(text: string, lang: AssistantLang, vocab: Vocabulary) {
+    const q = parseQuestion(text, lang, vocab);
+    const choices = q.candidates.filter((c) => !c.guess).map((c) => ({ intent: c.intent, text: describe(q, c, q.lang) }));
+    return { decision: q.decision, understood: q.decision === 'answer' && q.candidates[0] && !q.candidates[0].guess ? describe(q, q.candidates[0], q.lang) : null, choices, tokens: q.tokens };
+  }
+
+  /**
+   * An admin says what a question meant, as a question the engine understands ("site visits
+   * by Prasath today"). From then on the same words, in any order, are read that way. Null clears it.
+   */
+  async setMeaning(id: string, meaning: string | null, admin: AuthenticatedUser) {
+    const row = await this.prisma.assistantQuestion.findUnique({ where: { id }, select: { id: true, text: true, language: true } });
+    if (!row) throw new NotFoundException('Question not found.');
+    let clean: string | null = null;
+    if (meaning !== null && meaning.trim()) {
+      clean = meaning.trim().slice(0, 300);
+      const read = parseQuestion(clean, row.language === 'ta' ? 'ta' : 'en', await this.vocabulary());
+      if (read.decision !== 'answer' || !read.candidates[0] || read.candidates[0].guess) {
+        throw new BadRequestException('Precon does not understand that wording either. Pick one of the suggested meanings, or write it like "Site visits by Prasath today".');
+      }
+    }
+    // Every logged copy of the same phrasing gets the meaning, so the list shows it once settled.
+    const key = phrasingKey(row.text);
+    await this.prisma.assistantQuestion.updateMany({
+      where: { OR: [{ id }, { key }] },
+      data: { meaning: clean, meaningSetAt: clean ? new Date() : null, meaningSetById: clean ? admin.id : null, key },
+    });
+    return { id, meaning: clean };
   }
 }
-

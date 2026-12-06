@@ -3857,7 +3857,17 @@ describe('Auth and RBAC (e2e)', () => {
       tara: (await login('telecaller@precon.local')).body.accessToken as string,
       sales: (await login('sales@precon.local')).body.accessToken as string,
     });
-    type Reply = { lang: string; intent: string | null; answered: boolean; text: string; speech: string; items?: { title: string; detail?: string; leadId?: string }[] };
+    type Reply = {
+      lang: string;
+      intent: string | null;
+      answered: boolean;
+      kind: string;
+      understood: string | null;
+      text: string;
+      speech: string;
+      items?: { title: string; detail?: string; leadId?: string }[];
+    };
+    const CHOICES_Q = 'Tara today';
     const askAs = async (token: string, text: string, lang = 'en') => (await http().post('/api/v1/assistant/ask').set(as(token)).send({ text, lang }).expect(200)).body as Reply;
     const firstNumber = (text: string) => Number(/(\d[\d,]*)/.exec(text)![1].replace(/,/g, ''));
     // Asked to show the assistant can't change anything (some are logged as unanswered).
@@ -3865,7 +3875,7 @@ describe('Auth and RBAC (e2e)', () => {
     const cleanUp = async () => {
       const db = await prisma();
       await db.lead.deleteMany({ where: { phone: { startsWith: PREFIX } } });
-      await db.assistantQuestion.deleteMany({ where: { OR: [{ text: { startsWith: 'E2E' } }, { text: { in: WRITE_ATTEMPTS } }] } });
+      await db.assistantQuestion.deleteMany({ where: { OR: [{ text: { startsWith: 'E2E' } }, { text: { in: [...WRITE_ATTEMPTS, CHOICES_Q] } }] } });
     };
     let t: Awaited<ReturnType<typeof tokens>>;
     let taraId: string;
@@ -3972,6 +3982,55 @@ describe('Auth and RBAC (e2e)', () => {
       // Answered questions aren't stored.
       expect(review.recent.some((r) => r.text === 'my follow-ups today')).toBe(false);
       await http().get('/api/v1/assistant/unanswered').set(as(t.tara)).expect(403);
+    });
+
+    it('greets, helps, and offers "Did you mean" instead of refusing', async () => {
+      const hi = await askAs(t.tara, 'vanakkam');
+      expect(hi).toMatchObject({ kind: 'greeting', answered: false, lang: 'en' });
+      expect(hi.text).toMatch(/^Hello Tara!/);
+      expect(hi.items).toHaveLength(5);
+      expect((await askAs(t.sales, 'என்ன கேட்கலாம்')).kind).toBe('help');
+
+      // A person and a day, nothing asked: the usual questions about a telecaller, as questions to tap.
+      const choices = await askAs(t.admin, CHOICES_Q);
+      expect(choices).toMatchObject({ kind: 'choices', answered: false, text: 'Did you mean:' });
+      expect(choices.items?.map((i) => i.title)).toEqual(['Calls by Tara Telecaller today', 'New leads by Tara Telecaller today', 'Leads handed to sales by Tara Telecaller today']);
+      // Tapping one asks it, and it is answered.
+      const tapped = await askAs(t.admin, choices.items![0].title);
+      expect(tapped).toMatchObject({ kind: 'answer', answered: true, intent: 'calls', understood: 'Calls by Tara Telecaller today' });
+      // A telecaller can't get choices about someone else either.
+      expect((await askAs(t.sales, CHOICES_Q)).kind).toBe('refusal');
+    });
+
+    it('one lead query for any mix of filters, with spoken Tamil and Tanglish', async () => {
+      const fb = await askAs(t.tara, 'facebook leads');
+      expect(fb).toMatchObject({ kind: 'answer', intent: 'leads', understood: 'Leads from Facebook' });
+      expect(fb.text).toMatch(/^You have [\d,]+ leads? from Facebook\./);
+      expect(firstNumber(fb.text)).toBeGreaterThanOrEqual(2);
+      const ta = await askAs(t.tara, 'ஃபேஸ்புக் லீட்ஸ் எவ்ளோ இருக்கு');
+      expect(ta).toMatchObject({ intent: 'leads', lang: 'ta' });
+      expect(firstNumber(ta.text)).toBe(firstNumber(fb.text));
+      const tanglish = await askAs(t.tara, 'innaiku evlo lead vandhuchu');
+      expect(tanglish).toMatchObject({ intent: 'leads_created', answered: true });
+    });
+
+    it('an admin teaches what a refused question meant, and the same words are then understood', async () => {
+      const odd = 'E2E zorblax quux';
+      expect((await askAs(t.tara, odd)).kind).toBe('unknown');
+      const review = (await http().get('/api/v1/assistant/unanswered').set(as(t.admin)).expect(200)).body as {
+        recent: { id: string; text: string; outcome: string; now: { decision: string } }[];
+      };
+      const row = review.recent.find((r) => r.text === odd)!;
+      expect(row).toMatchObject({ outcome: 'unknown' });
+      await http().patch(`/api/v1/assistant/unanswered/${row.id}/meaning`).set(as(t.admin)).send({ meaning: 'blah blah' }).expect(400);
+      await http().patch(`/api/v1/assistant/unanswered/${row.id}/meaning`).set(as(t.tara)).send({ meaning: 'my overdue follow-ups' }).expect(403);
+      await http().patch(`/api/v1/assistant/unanswered/${row.id}/meaning`).set(as(t.admin)).send({ meaning: 'my overdue follow-ups' }).expect(200);
+      // Same words, another order: read as the taught meaning, for the asker.
+      const taught = await askAs(t.tara, 'quux zorblax E2E');
+      expect(taught).toMatchObject({ kind: 'answer', intent: 'followups_overdue' });
+      expect(taught.items?.some((i) => i.leadId === rameshId)).toBe(true);
+      await http().patch(`/api/v1/assistant/unanswered/${row.id}/meaning`).set(as(t.admin)).send({ meaning: null }).expect(200);
+      expect((await askAs(t.tara, odd)).kind).toBe('unknown');
     });
 
     it('checks its input and needs a login', async () => {
