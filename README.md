@@ -629,6 +629,15 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 - **How it works:** updates are written in the same transaction as the assignment or handover. Reminders are created when you check, at most one per follow-up, so no background job or scheduler is needed.
 - **WhatsApp / email delivery of notifications is a later, deployment-time add-on.** It needs a hosted server with a scheduler and a provider account (e.g. WhatsApp Business API, an email service). Nothing is sent outside the app today.
 
+## Ask Precon (voice assistant, English and தமிழ்)
+
+- **Where:** the mic button at the top of every web page and on the app's Home header (also app More → Ask Precon). All roles.
+- **How it works:** speech is heard by the phone's or browser's own speech recognition (en-IN / ta-IN) and the answer is spoken by its own text-to-speech. No external AI service and no model on the server: the server matches the question against fixed rules (English, Tamil and Tanglish words, India-time date words like today / yesterday / this week / last month / 3 Dec / நேற்று, and people's first names) and runs one of a fixed set of read-only, tested queries. Question text is never turned into SQL; nothing is created, edited or deleted. "Hey Precon" / "ஹே ப்ரீகான்" at the start is ignored. Nothing listens in the background. Typing always works.
+- **Questions it answers:** leads created (count, by source, by telecaller); leads by status and by construction stage; follow-ups due today and overdue; calls, connected calls and talk-time; leads handed to sales and a per-salesperson summary; site visits; won leads (and revenue while operations is on); leads not called yet; calls not updated; who is top (calls, won; admin); one lead by name or phone.
+- **Who sees what:** telecallers and sales get only their own numbers and leads; admins (`leads.read_all`) get everyone's and can name a person. A non-admin asking about someone else gets a polite "only your own" reply.
+- **Answers:** short sentences in the question's language, Indian number format (1,23,456; lakh/crore). Lists speak the count and the first three, and show the full list; tap a row to open the lead.
+- **Unknown questions:** "I can't answer that yet" with 5 example questions. The text, language, role and time are logged; admins review them at Admin → Assistant questions (tag `assistant.review`). Answered questions are not stored.
+
 ## API endpoints (prefix `/api/v1`)
 
 | Method | Path                     | Access                 | Purpose |
@@ -712,6 +721,9 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 | GET    | `/talk-time`             | `leads.read_all` or `reports.view_all` | Talk-time by India day: `from`, `to` (default this month, stops at today, up to 93 days), `role` (all\|telecaller\|sales), `personIds`. Per person per day: talk-time, calls, connected, average per connected call, first/last call; daily and per-person totals; `lastSyncAt` and `flag` (`tracking_off`: outcomes saved from the app today but the phone hasn't synced; `never`; `not_today`); `pendingByDay` |
 | GET    | `/talk-time/calls`       | `leads.read_all` or `reports.view_all` | `userId`, `date`: that person's synced calls that day (lead, time, direction, duration, outcome) |
 | POST   | `/talk-time/export`      | `reports.export`       | `{format, table?: days\|people\|calls, from?, to?, role?, personIds?}`. Excel holds all three as sheets. Logged as `TALK_TIME_EXPORTED` |
+| POST   | `/assistant/ask`         | `leads.read`           | `{text (max 500), lang: en\|ta}` → `{text, speech, items?: [{title, detail?, leadId?}], lang, intent, answered, question, period}`. Read-only; scoped like the lead lists. Unanswered questions are logged |
+| GET    | `/assistant/examples`    | `leads.read`           | `?lang=en\|ta` → example questions for your role |
+| GET    | `/assistant/unanswered`  | `assistant.review`     | `?limit` → `{total, recent: [{text, language, roleKey, createdAt, user}], repeated: [{text, times, lastAt}]}` |
 | GET    | `/leads/:id/device-calls` | `leads.read`          | Real calls on a lead with durations, newest first (also shown in the web lead page's "Calls, messages & visits"); leads you can see only (404 otherwise) |
 | POST   | `/leads/:id/whatsapp`    | `leads.read`           | `{templateId?, message?, fileIds?}` → `{url, message, phone, files}`; each file adds a `Title: <link>` line; logs the message (and shared files) on the lead. 400 if the number can't be used |
 | GET    | `/leads/:id/messages`    | `leads.read`           | WhatsApp messages started on the lead |
@@ -844,6 +856,7 @@ Interactive docs: `http://localhost:4000/api/docs`.
 | `/admin/overview` | `finance.dashboard` | Business overview: the former admin dashboard (money, operations, people) |
 | `/admin/lead-assignment` | `leads.assign` | A day's leads and their split across the telecallers (Even ✓ check), who is next, and on/off switches for both rotations (telecallers; salespeople receiving qualified leads). "Their leads →" opens the leads list filtered to that person |
 | `/admin/api-keys` | `apikeys.manage` | Generate (shown once, with a copy button), list and revoke API keys. API docs with a curl example, and Meta webhook status |
+| `/admin/assistant` | `assistant.review` | Questions "Ask Precon" couldn't answer: repeated ones with counts, then each with time, language, person and role |
 | `/finance/overdue` | `payments.read` | Balance overdue: orders with money owed past the due date, days overdue, sortable |
 | `/vendors` | `vendors.read` | Vendor outstanding: what we owe each vendor, with overdue flagged |
 | `/vendors/:id` | `vendors.read` | Purchases (unpaid and overdue per bill), payments, and forms to add both |

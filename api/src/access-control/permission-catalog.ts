@@ -19,6 +19,7 @@ export const PERMISSIONS = {
   REPORTS_VIEW: 'reports.view',
   REPORTS_VIEW_ALL: 'reports.view_all',
   REPORTS_EXPORT: 'reports.export',
+  ASSISTANT_REVIEW: 'assistant.review',
   LEADS_READ: 'leads.read',
   LEADS_READ_ALL: 'leads.read_all',
   LEADS_WRITE: 'leads.write',
@@ -119,6 +120,11 @@ export const PERMISSION_DEFINITIONS: {
     key: PERMISSIONS.REPORTS_EXPORT,
     module: 'crm',
     description: 'Download the site-visit and talk-time reports as Excel or CSV. Every export is logged in the account history',
+  },
+  {
+    key: PERMISSIONS.ASSISTANT_REVIEW,
+    module: 'admin',
+    description: 'See the questions the Precon voice assistant could not answer (text, language, role and time)',
   },
   {
     key: PERMISSIONS.LEADS_READ,

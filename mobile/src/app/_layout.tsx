@@ -33,6 +33,7 @@ function RootNavigator() {
         <Stack.Screen name="call-tracking" options={{ title: 'Call tracking' }} />
         <Stack.Screen name="reports" options={{ title: 'Reports' }} />
         <Stack.Screen name="handed-over" options={{ title: 'Handed over' }} />
+        <Stack.Screen name="assistant" options={{ title: 'Ask Precon' }} />
       </Stack.Protected>
       <Stack.Protected guard={state.status === 'out' || state.status === 'loading'}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

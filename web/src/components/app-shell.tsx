@@ -37,6 +37,7 @@ import {
   Wrench,
   X,
   Zap,
+  MessageSquareText,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -45,6 +46,7 @@ import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { MODULES, ModuleKey } from "@/lib/modules";
 import { TAGS } from "@/lib/tags";
 import { NotificationBell } from "@/components/notification-bell";
+import { AssistantButton } from "@/components/assistant-panel";
 import { isOperationsPath } from "@/lib/features";
 
 interface NavItem {
@@ -129,6 +131,7 @@ const NAV: { module: ModuleKey; title?: string; whenAny?: string[]; operations?:
       { href: "/admin/message-templates", label: "Message templates", icon: MessageCircle, tag: TAGS.TEMPLATES_MANAGE },
       { href: "/admin/files", label: "Files", icon: FolderOpen, tag: TAGS.FILES_MANAGE },
       { href: "/admin/api-keys", label: "API keys", icon: KeyRound, tag: TAGS.APIKEYS_MANAGE },
+      { href: "/admin/assistant", label: "Assistant questions", icon: MessageSquareText, tag: TAGS.ASSISTANT_REVIEW },
     ],
   },
 ];
@@ -383,7 +386,8 @@ function Shell({ children }: { children: ReactNode }) {
         <span className="text-[15px] font-semibold tracking-tight">
           Precon <span className="font-light text-[var(--ps-blue-600)] dark:text-sky-300">Sump</span>
         </span>
-        <span className="ml-auto">
+        <span className="ml-auto flex items-center gap-1">
+          <AssistantButton />
           <NotificationBell />
         </span>
         <span
@@ -406,7 +410,8 @@ function Shell({ children }: { children: ReactNode }) {
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <div className="flex items-start justify-between gap-3">
             <Breadcrumb />
-            <div className="ml-auto hidden lg:block">
+            <div className="ml-auto hidden items-center gap-1 lg:flex">
+              <AssistantButton />
               <NotificationBell />
             </div>
           </div>

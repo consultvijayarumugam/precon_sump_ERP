@@ -81,6 +81,16 @@ Salespeople get their own tabs, built on the telecaller screens and the same cal
 1. GPS attendance check-in and check-out (operations module, off for now).
 2. Before real rollout: Precon app icon and splash screen.
 
+## Ask Precon (voice assistant)
+
+Home header mic button, or More → Ask Precon. Big mic button, English / தமிழ் switch, typing box always available.
+Uses the phone's own speech recognition (`expo-speech-recognition`, en-IN / ta-IN, Google's recogniser) and text-to-speech
+(`expo-speech`); the CRM server answers (`POST /assistant/ask`). The mic is on only between a tap and the end of the question.
+Mic permission is shared with voice notes; if it is denied the screen explains and offers Settings, and typing still works.
+If the phone has no Tamil voice, the Tamil answer is shown with steps to install one
+(Settings → System → Languages → Text-to-speech output → Speech Services by Google → Install voice data → Tamil (India)).
+Native modules: adding these needed a new APK.
+
 ## Call tracking: what is read and why
 
 **Why.** So a telecaller's talk-time is counted from their real calls without typing it in. Admins see total talk-time and number of calls per telecaller on the master dashboard.

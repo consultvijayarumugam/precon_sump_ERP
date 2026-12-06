@@ -18,6 +18,7 @@ export const TAGS = {
   LEADS_IMPORT: "leads.import",
   LEADS_EXPORT: "leads.export",
   REPORTS_EXPORT: "reports.export",
+  ASSISTANT_REVIEW: "assistant.review",
   LEADS_QUALIFY: "leads.qualify",
   LEADS_ASSIGN: "leads.assign",
   LEADS_AUDIT: "leads.audit",

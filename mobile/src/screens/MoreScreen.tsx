@@ -93,6 +93,7 @@ export function MoreScreen() {
       </View>
 
       <Group title="My work">
+        <Row testID="more-assistant" icon="mic-outline" label="Ask Precon" detail="Ask about your leads, calls and follow-ups by voice, in English or தமிழ்" href="/assistant" />
         <Row testID="more-notifications" icon="notifications-outline" label="Notifications" detail="Reminders and leads handed to you" href="/notifications" count={notifications.data?.unread} />
         {(can('leads.qualify') || can('leads.read_all')) && role !== 'sales' && (
           <Row

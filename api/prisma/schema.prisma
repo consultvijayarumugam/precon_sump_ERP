@@ -123,6 +123,7 @@ model User {
   // Admin -> Users history: what was done to this user, and what this user did to others.
   auditEvents          UserAuditEvent[]   @relation("UserAuditTarget")
   auditActions         UserAuditEvent[]   @relation("UserAuditActor")
+  assistantQuestions   AssistantQuestion[]
   lastLoginAt          DateTime?          @map("last_login_at")
   // When this person's phone last checked in for call sync (only happens with call tracking on).
   callSyncSeenAt       DateTime?          @map("call_sync_seen_at")
@@ -1047,4 +1048,20 @@ model UserAuditEvent {
   @@index([targetUserId, createdAt])
   @@index([createdAt])
   @@map("user_audit_events")
+}
+
+// A question the "Precon" voice assistant couldn't answer, kept so an admin can review them
+// (Admin -> Assistant questions) and new question types can be added. Only unanswered
+// questions are stored: the text, its language, the asker's role and when.
+model AssistantQuestion {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  roleKey   String   @map("role_key")
+  language  String
+  text      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("assistant_questions")
 }

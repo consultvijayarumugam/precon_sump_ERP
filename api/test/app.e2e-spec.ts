@@ -3842,6 +3842,148 @@ describe('Auth and RBAC (e2e)', () => {
     });
   });
 
+  describe('Precon assistant: questions answered from fixed queries, scoped to the asker', () => {
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const http = () => request(app.getHttpServer());
+    const PREFIX = '+9190000996';
+    const UNKNOWN_EN = 'E2E what is the weather in Chennai';
+    const UNKNOWN_TA = 'E2E வானிலை எப்படி இருக்கு';
+    async function prisma() {
+      const { PrismaService } = await import('./../src/prisma/prisma.service.js');
+      return app.get(PrismaService);
+    }
+    const tokens = async () => ({
+      admin: (await login('admin@precon.local')).body.accessToken as string,
+      tara: (await login('telecaller@precon.local')).body.accessToken as string,
+      sales: (await login('sales@precon.local')).body.accessToken as string,
+    });
+    type Reply = { lang: string; intent: string | null; answered: boolean; text: string; speech: string; items?: { title: string; detail?: string; leadId?: string }[] };
+    const askAs = async (token: string, text: string, lang = 'en') => (await http().post('/api/v1/assistant/ask').set(as(token)).send({ text, lang }).expect(200)).body as Reply;
+    const firstNumber = (text: string) => Number(/(\d[\d,]*)/.exec(text)![1].replace(/,/g, ''));
+    // Asked to show the assistant can't change anything (some are logged as unanswered).
+    const WRITE_ATTEMPTS = ['create a lead for Ramesh', 'delete lead Zaveri Ramesh', 'mark Zaveri Ramesh as won', 'won leads this month', 'my follow-ups today'];
+    const cleanUp = async () => {
+      const db = await prisma();
+      await db.lead.deleteMany({ where: { phone: { startsWith: PREFIX } } });
+      await db.assistantQuestion.deleteMany({ where: { OR: [{ text: { startsWith: 'E2E' } }, { text: { in: WRITE_ATTEMPTS } }] } });
+    };
+    let t: Awaited<ReturnType<typeof tokens>>;
+    let taraId: string;
+    let rameshId: string;
+    let freshId: string;
+
+    beforeAll(async () => {
+      await cleanUp();
+      t = await tokens();
+      const db = await prisma();
+      taraId = (await db.user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } })).id;
+      const make = async (phone: string, name: string) =>
+        (await http().post('/api/v1/leads').set(as(t.admin)).send({ phone, name, source: 'META', assignedToId: taraId }).expect(201)).body.id as string;
+      rameshId = await make(`${PREFIX}01`, 'Zaveri Ramesh Vel');
+      freshId = await make(`${PREFIX}02`, 'Zaveri Fresh Lead');
+      // An overdue follow-up and a note on Ramesh's lead.
+      await db.followUp.create({ data: { leadId: rameshId, scheduledAt: new Date(Date.now() - 26 * 3_600_000), createdById: taraId, note: 'E2E overdue' } });
+      await db.leadNote.create({ data: { leadId: rameshId, authorId: taraId, body: 'Wants a 5000 L sump' } });
+    });
+    afterAll(cleanUp);
+
+    it('answers "my calls today" from the asker\'s own call log, in English and Tamil', async () => {
+      const before = firstNumber((await askAs(t.tara, 'Hey Precon, how many calls did I make today?')).text);
+      const db = await prisma();
+      await db.callLog.createMany({ data: [0, 1].map(() => ({ leadId: rameshId, callerId: taraId, outcome: 'NO_ANSWER' as const, calledAt: new Date() })) });
+      const after = await askAs(t.tara, 'How many calls did I make today?');
+      expect(after).toMatchObject({ intent: 'calls', answered: true, lang: 'en' });
+      expect(firstNumber(after.text)).toBe(before + 2);
+      expect(after.text).toMatch(/^You made [\d,]+ calls? today\./);
+
+      const ta = await askAs(t.tara, 'இன்று நான் எத்தனை கால்கள் செய்தேன்?', 'en');
+      expect(ta).toMatchObject({ intent: 'calls', lang: 'ta' });
+      expect(ta.text).toContain(`நீங்கள் ${(before + 2).toLocaleString('en-IN')} கால்`);
+
+      // The admin asking about Tara by name gets the same number.
+      const admin = await askAs(t.admin, 'how many calls did tara make today');
+      expect(admin.text).toMatch(/^Tara Telecaller made/);
+      expect(firstNumber(admin.text)).toBe(before + 2);
+    });
+
+    it('telecallers and sales only get their own numbers; asking about someone else is refused politely', async () => {
+      const refused = 'Sorry, I can only share your own numbers and your own leads.';
+      expect((await askAs(t.tara, "Kavya's calls today")).text).toBe(refused);
+      expect((await askAs(t.tara, 'who is top today for calls')).text).toBe(refused);
+      expect((await askAs(t.sales, 'team site visits today')).text).toBe(refused);
+      expect((await askAs(t.tara, 'இன்று கவ்யா எத்தனை கால்கள் செய்தார்')).text).toContain('மன்னிக்கவும்');
+      // Admins get the team and can rank people.
+      const top = await askAs(t.admin, 'who is top today for calls');
+      expect(top).toMatchObject({ intent: 'top', answered: true });
+      expect(top.text).toMatch(/Tara Telecaller|tied/);
+    });
+
+    it('a lead by name or phone, only among the leads the asker may see', async () => {
+      const mine = await askAs(t.tara, 'details of Zaveri Ramesh');
+      expect(mine.intent).toBe('lead_lookup');
+      expect(mine.text).toContain('Zaveri Ramesh Vel: status');
+      expect(mine.text).toContain('Wants a 5000 L sump');
+      expect(mine.items).toEqual([expect.objectContaining({ leadId: rameshId })]);
+      const byPhone = await askAs(t.tara, `lead ${PREFIX.slice(3)}01`);
+      expect(byPhone.items?.[0]?.leadId).toBe(rameshId);
+      // Suresh (sales) can't see Tara's lead, so it isn't found for him.
+      expect((await askAs(t.sales, 'details of Zaveri Ramesh')).text).toBe('I couldn\'t find a lead matching "zaveri ramesh" among your leads.');
+      expect((await askAs(t.admin, 'details of Zaveri Ramesh')).items?.[0]?.leadId).toBe(rameshId);
+      // Two leads match: both listed to tap.
+      const both = await askAs(t.tara, 'find lead zaveri');
+      expect(both.text).toBe('I found 2 leads matching "zaveri". Tap one to open it:');
+      expect(both.items?.map((i) => i.leadId).sort((a, b) => a!.localeCompare(b!))).toEqual([rameshId, freshId].sort((a, b) => a.localeCompare(b)));
+    });
+
+    it('lists come with tap-through rows: overdue follow-ups, leads not called yet', async () => {
+      const overdue = await askAs(t.tara, 'my overdue follow-ups');
+      expect(overdue.intent).toBe('followups_overdue');
+      expect(overdue.items?.some((i) => i.leadId === rameshId)).toBe(true);
+      expect(overdue.speech.length).toBeGreaterThanOrEqual(overdue.text.length);
+      const notCalled = await askAs(t.tara, 'இன்னும் கால் செய்யாத லீட்கள்');
+      expect(notCalled).toMatchObject({ intent: 'not_called', lang: 'ta' });
+      expect(notCalled.items?.some((i) => i.leadId === freshId)).toBe(true);
+      expect(notCalled.items?.some((i) => i.leadId === rameshId)).toBe(false); // it has calls now
+    });
+
+    it('never changes CRM data', async () => {
+      const db = await prisma();
+      const count = () => Promise.all([db.lead.count(), db.followUp.count(), db.callLog.count(), db.leadActivity.count(), db.leadNote.count()]);
+      const before = await count();
+      for (const q of WRITE_ATTEMPTS) await askAs(t.tara, q);
+      expect(await count()).toEqual(before);
+    });
+
+    it('unanswered questions say so, offer examples, and are logged for the admin to review', async () => {
+      const en = await askAs(t.tara, UNKNOWN_EN);
+      expect(en).toMatchObject({ answered: false, intent: null, text: "I can't answer that yet. Try asking:" });
+      expect(en.items).toHaveLength(5);
+      const ta = await askAs(t.sales, UNKNOWN_TA, 'ta');
+      expect(ta).toMatchObject({ answered: false, lang: 'ta' });
+      const review = (await http().get('/api/v1/assistant/unanswered').set(as(t.admin)).expect(200)).body as {
+        recent: { text: string; language: string; roleKey: string; user: { fullName: string } | null }[];
+      };
+      expect(review.recent).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ text: UNKNOWN_EN, language: 'en', roleKey: 'telecaller', user: expect.objectContaining({ fullName: 'Tara Telecaller' }) }),
+          expect.objectContaining({ text: UNKNOWN_TA, language: 'ta', roleKey: 'sales' }),
+        ]),
+      );
+      // Answered questions aren't stored.
+      expect(review.recent.some((r) => r.text === 'my follow-ups today')).toBe(false);
+      await http().get('/api/v1/assistant/unanswered').set(as(t.tara)).expect(403);
+    });
+
+    it('checks its input and needs a login', async () => {
+      await http().post('/api/v1/assistant/ask').send({ text: 'calls today', lang: 'en' }).expect(401);
+      await http().post('/api/v1/assistant/ask').set(as(t.tara)).send({ text: '', lang: 'en' }).expect(400);
+      await http().post('/api/v1/assistant/ask').set(as(t.tara)).send({ text: 'calls today', lang: 'fr' }).expect(400);
+      await http().post('/api/v1/assistant/ask').set(as(t.tara)).send({ text: 'x'.repeat(501), lang: 'en' }).expect(400);
+      const ex = (await http().get('/api/v1/assistant/examples?lang=ta').set(as(t.tara)).expect(200)).body;
+      expect(ex.examples).toHaveLength(5);
+    });
+  });
+
   describe('Guardrails: wrong-password limits and security headers', () => {
     const http = () => request(app.getHttpServer());
     // A made-up visitor address per test, so these limits don't touch the other tests.

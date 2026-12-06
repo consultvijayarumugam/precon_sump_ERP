@@ -17,7 +17,7 @@ export function Tile({ value, label, alert, testID }: { value: number | undefine
   );
 }
 
-/** The blue top of each Home tab: greeting, bell, profile (opens More), the day's numbers and any big buttons. */
+/** The blue top of each Home tab: greeting, Ask Precon (mic), bell, profile (opens More), the day's numbers and any big buttons. */
 export function HomeHero({ subtitle, tiles, hints, children }: { subtitle: string; tiles: ReactNode; hints?: string | null; children?: ReactNode }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -29,6 +29,9 @@ export function HomeHero({ subtitle, tiles, hints, children }: { subtitle: strin
           <Text style={styles.greeting}>Hi {user.fullName.split(/\s+/)[0]}</Text>
           <Text style={styles.sub}>{subtitle}</Text>
         </View>
+        <Pressable testID="go-assistant" onPress={() => router.push('/assistant')} style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Ask Precon, the voice assistant">
+          <Ionicons name="mic-circle-outline" size={32} color="#FFFFFF" />
+        </Pressable>
         <NotificationBell />
         <Pressable testID="account" onPress={() => router.navigate('/more')} style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Profile and settings">
           <Ionicons name="person-circle-outline" size={32} color="#FFFFFF" />

@@ -69,10 +69,22 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Precon Sump uses the microphone only while you record a voice note on a lead.",
+          "microphonePermission": "Precon Sump uses the microphone while you record a voice note or ask Precon a question.",
           "recordAudioAndroid": true,
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Precon Sump uses the microphone while you record a voice note or ask Precon a question.",
+          "speechRecognitionPermission": "Precon Sump uses speech recognition only while you ask Precon a question.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as",
+            "com.google.android.tts"
+          ]
         }
       ]
     ],
