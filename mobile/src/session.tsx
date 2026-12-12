@@ -2,6 +2,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { ApiError, fetchMe, logout, request, RequestOptions, User } from './api';
 import { clearToken, getApiUrl, getToken } from './storage';
 import { uploadFile, type UploadOptions } from './upload';
+import { stopLiveStatus } from './live-status';
 
 type SessionState =
   | { status: 'loading' }
@@ -42,6 +43,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setState({ status: 'in', user: await fetchMe(apiUrl, token), token, apiUrl });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
+        await stopLiveStatus();
         await clearToken();
         setState({ status: 'out', apiUrl, notice: 'Your session has ended. Please log in again.' });
       } else {
@@ -59,6 +61,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (!token || !apiUrl) return;
+    await stopLiveStatus(apiUrl, token); // before logout, while the login still works
     await logout(apiUrl, token).catch(() => undefined); // offline: still sign out on this phone
     await clearToken();
     setState({ status: 'out', apiUrl, notice: null });
@@ -71,6 +74,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return await request<T>(apiUrl, path, { ...options, token });
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          await stopLiveStatus();
           await clearToken();
           setState({ status: 'out', apiUrl, notice: 'Your session has ended. Please log in again.' });
         }
@@ -87,6 +91,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return await uploadFile<T>(apiUrl, path, { ...options, token });
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          await stopLiveStatus();
           await clearToken();
           setState({ status: 'out', apiUrl, notice: 'Your session has ended. Please log in again.' });
         }

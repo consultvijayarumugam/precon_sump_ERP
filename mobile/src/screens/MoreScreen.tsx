@@ -118,6 +118,9 @@ export function MoreScreen() {
         {(role === 'telecaller' || role === 'sales') && (
           <Row testID="call-tracking" icon="timer-outline" label="Call tracking" detail="Talk-time from your work calls" href="/call-tracking" />
         )}
+        {(role === 'telecaller' || role === 'sales') && (
+          <Row testID="go-live-status" icon="radio-outline" label="Live status" detail="Shows your team when you're on a call. Is it working on this phone?" href="/live-status" />
+        )}
         <View style={styles.row}>
           <View style={styles.rowIcon}>
             <Ionicons name="server-outline" size={22} color={colors.blue} />

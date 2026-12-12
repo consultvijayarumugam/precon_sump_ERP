@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AccessControlModule } from './access-control/access-control.module.js';
+import { LiveModule } from './live/live.module.js';
 import { AssistantModule } from './assistant/assistant.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CrmModule } from './crm/crm.module.js';
@@ -41,6 +42,7 @@ import { UsersModule } from './users/users.module.js';
     FeaturesModule,
     PipelineModule,
     AssistantModule,
+    LiveModule,
   ],
   controllers: [HealthController],
 })

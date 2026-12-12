@@ -124,6 +124,7 @@ model User {
   auditEvents          UserAuditEvent[]    @relation("UserAuditTarget")
   auditActions         UserAuditEvent[]    @relation("UserAuditActor")
   assistantMeaningsSet AssistantQuestion[] @relation("AssistantMeaningSetter")
+  liveStatus           LiveStatus?
   assistantQuestions   AssistantQuestion[] @relation("AssistantAsker")
   lastLoginAt          DateTime?           @map("last_login_at")
   // When this person's phone last checked in for call sync (only happens with call tracking on).
@@ -242,6 +243,7 @@ model Lead {
   qualifiedById       String?            @map("qualified_by_id") @db.Uuid
   qualifiedBy         User?              @relation("LeadQualifier", fields: [qualifiedById], references: [id])
   calls               CallLog[]
+  liveStatuses        LiveStatus[]
   deviceCalls         DeviceCall[]
   activities          LeadActivity[]
   // The shared notes thread the telecaller, salesperson and admin all see.
@@ -282,6 +284,9 @@ model FollowUp {
   completedAt   DateTime?        @map("completed_at")
   createdById   String           @map("created_by_id") @db.Uuid
   createdBy     User             @relation("FollowUpCreator", fields: [createdById], references: [id])
+  // A callback made automatically for a missed (or rejected) call from the lead: one per missed call.
+  missedCallId  String?          @unique @map("missed_call_id") @db.Uuid
+  missedCall    DeviceCall?      @relation(fields: [missedCallId], references: [id], onDelete: SetNull)
   notifications Notification[]
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
@@ -660,6 +665,35 @@ enum DeviceCallDirection {
 // A real call read from the telecaller's phone by the mobile app's call-log
 // sync, with its true duration. Separate from CallLog, which is the outcome a
 // person typed in. Talk-time reporting adds these up. Kept if the lead is deleted.
+// Live status board: what each person's phone is doing now (idle, ringing, on a call),
+// reported by the app's foreground service while they are logged in. Only the state,
+// when it started and, if the number is a lead's, the lead: never the number itself.
+enum LiveCallState {
+  IDLE
+  RINGING
+  ON_CALL
+}
+
+model LiveStatus {
+  userId          String        @id @map("user_id") @db.Uuid
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  state           LiveCallState @default(IDLE)
+  stateSince      DateTime      @map("state_since")
+  leadId          String?       @map("lead_id") @db.Uuid
+  lead            Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  // Last time the phone checked in (every minute, and on every change).
+  lastReportAt    DateTime?     @map("last_report_at")
+  lastCallEndedAt DateTime?     @map("last_call_ended_at")
+  // A token only good for sending live status (sha256 of it). Cleared on logout.
+  tokenHash       String?       @unique @map("token_hash")
+  enabled         Boolean       @default(false)
+  // "Xiaomi Redmi Note 12 · app 1.0.0", to help when a phone stops reporting.
+  device          String?
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  @@map("live_status")
+}
+
 model DeviceCall {
   id              String              @id @default(uuid()) @db.Uuid
   userId          String              @map("user_id") @db.Uuid
@@ -677,6 +711,8 @@ model DeviceCall {
   createdAt       DateTime            @default(now()) @map("created_at")
   // The logged outcome this call belongs to, if any.
   callLog         CallLog?
+  // The callback follow-up made because this was a missed call from the lead.
+  callbackFor     FollowUp?
 
   @@unique([userId, deviceCallId, startedAt])
   @@index([userId, startedAt])
@@ -916,6 +952,7 @@ enum NotificationType {
   LEAD_HANDED_OVER // a telecaller qualified a lead and handed it to you
   FOLLOW_UP_DUE // one of your callbacks / follow-ups is due today or overdue
   NOTE_ADDED // the telecaller or salesperson on your lead added a shared note
+  MISSED_CALL // a lead called and nobody answered: a callback is due now
 }
 
 model Notification {
@@ -1027,6 +1064,7 @@ enum UserAuditAction {
   LEADS_EXPORTED // they downloaded a lead export (filters, row count and format in details)
   SITE_VISITS_EXPORTED // they downloaded the site-visit report (range, people, rows in details)
   TALK_TIME_EXPORTED // they downloaded the talk-time report (range, role, people, rows in details)
+  CALLS_EXPORTED // they downloaded call analytics (range, filters, rows in details)
 }
 
 // Who changed a user account, when, and how. Names and emails are kept as text

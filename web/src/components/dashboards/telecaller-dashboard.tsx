@@ -1,5 +1,6 @@
 "use client";
 
+import { MissedCallsCard } from "@/components/missed-calls-card";
 import { ConstructionBadge, ConstructionBreakdownCard } from "@/components/construction-breakdown";
 import { AlarmClock, CalendarClock, PhoneCall, PhoneOutgoing, Sparkles } from "lucide-react";
 import Link from "next/link";
@@ -173,6 +174,7 @@ export function TelecallerDashboard() {
       />
       <DailyQuote />
       <ErrorText error={error} />
+      <MissedCallsCard />
       <MyReminders />
       <KpiRow>
         <KpiTile label="My new leads today" value={c?.newToday} href="/leads?status=NEW" icon={Sparkles} module="crm" hint={c && `${c.notCalledYet} not called yet`} />

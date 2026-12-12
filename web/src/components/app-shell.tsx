@@ -38,6 +38,8 @@ import {
   X,
   Zap,
   MessageSquareText,
+  PhoneIncoming,
+  Radio,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -78,6 +80,8 @@ const NAV: { module: ModuleKey; title?: string; whenAny?: string[]; operations?:
       { href: "/leads/handed-over", label: "Handed over", icon: Send, anyTags: [TAGS.LEADS_QUALIFY, TAGS.LEADS_READ_ALL] },
       { href: "/leads/won", label: "Won", icon: Trophy, anyTags: [TAGS.LEADS_WRITE, TAGS.LEADS_READ_ALL] },
       { href: "/follow-ups", label: "Follow-ups", icon: PhoneCall, tag: TAGS.LEADS_READ },
+      { href: "/calls", label: "Calls", icon: PhoneIncoming, tag: TAGS.LEADS_READ },
+      { href: "/live", label: "Live", icon: Radio, tag: TAGS.LIVE_VIEW },
       { href: "/calendar", label: "Calendar", icon: CalendarDays, tag: TAGS.LEADS_READ },
       { href: "/site-visits", label: "Site visits", icon: MapPin, tag: TAGS.SITEVISIT_READ },
       { href: "/reports", label: "Reports", icon: BarChart3, anyTags: [TAGS.REPORTS_VIEW, TAGS.REPORTS_VIEW_ALL] },

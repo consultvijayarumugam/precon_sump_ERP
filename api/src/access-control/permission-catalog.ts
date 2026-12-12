@@ -20,6 +20,7 @@ export const PERMISSIONS = {
   REPORTS_VIEW_ALL: 'reports.view_all',
   REPORTS_EXPORT: 'reports.export',
   ASSISTANT_REVIEW: 'assistant.review',
+  LIVE_VIEW: 'live.view',
   LEADS_READ: 'leads.read',
   LEADS_READ_ALL: 'leads.read_all',
   LEADS_WRITE: 'leads.write',
@@ -125,6 +126,11 @@ export const PERMISSION_DEFINITIONS: {
     key: PERMISSIONS.ASSISTANT_REVIEW,
     module: 'admin',
     description: 'See the questions the Precon voice assistant could not answer (text, language, role and time)',
+  },
+  {
+    key: PERMISSIONS.LIVE_VIEW,
+    module: 'admin',
+    description: 'See the live status board: who is on a call, ringing, idle or not reporting, with the current lead',
   },
   {
     key: PERMISSIONS.LEADS_READ,

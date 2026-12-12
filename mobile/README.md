@@ -130,6 +130,25 @@ Nothing in this flow can crash the app: a refusal, or an unreadable call log, si
 
 **No duplicates.** The server stores each call once per user, phone row id and start time, so re-sending, or reinstalling the app, can't double-count. The user always comes from the login token, so nobody can post calls for someone else, and a call only attaches to a lead the user can see with that number on it.
 
+## Live status (Phone permission, foreground service)
+
+**Why.** So the admin's Live board (web `/live`) shows who is on a call, ringing or idle right now, without anyone pressing anything.
+
+**What leaves the phone**, only while logged in: the call state (idle, ringing, on a call), when it started, and the lead's id when the other number is one of the user's leads. Nothing else: no other numbers, no contact names, no audio (nothing is recorded), no location.
+
+How it works:
+
+- After login (telecaller and sales), the app asks the server for a device token (`POST /live/start`) and starts `LiveStatusService` (`modules/call-log`, Kotlin): a foreground service of type `specialUse` with a permanent, quiet notification "Live status is on". Android keeps it running with the app in the background; it restarts after a reboot or an app update if the user is still logged in.
+- The service listens for Android's phone-state broadcast (needs **Phone** permission). With the **Call logs** permission Android also gives it the number, which it compares (last 10 digits) with the user's lead numbers. The app hands it that list when call tracking syncs (`GET /device-calls/lead-numbers`), and the call placed with the app's Call button counts as that lead's for 2 minutes. A number that isn't a lead's never leaves the service.
+- It sends `{state, since, leadId?}` to `POST /live/report` with the `X-Live-Token` header on every change and every 60 seconds (heartbeat). The board shows "not reporting" after 5 minutes of silence. The token only allows reporting; logout calls `DELETE /live/start` and stops the service, which also forgets the token and lead list. If the server rejects the token (another login, account switched off), the service stops itself; opening the app turns it back on.
+- Outgoing calls show as "On a call" from when the number is dialled; Android doesn't tell apps when the other side answers.
+
+**Permission flow.** The first launch shows the call-tracking explanation; the next launch shows **Live status** (also More → Live status) once, explaining what is shared before asking for Phone and (Android 13+) notifications. After that it starts by itself whenever Phone is allowed. Refusing never breaks anything: it just stays off, and the Home pill says so. The screen also shows Phone, Call logs, Notification and Battery-saving checks, a button to let the app run in the background (Android's "ignore battery optimisations" request, falling back to the battery settings), and battery steps for the phone's brand (Xiaomi/Redmi/Poco, Vivo/iQOO, Oppo, Realme, Samsung, OnePlus, others: `src/lib/live-status.ts`, tested).
+
+**Home.** A pill on the telecaller and sales Home shows "Live status is on" (green), a warning (starting, can't reach the server, battery saving may stop it) or "off"; tap it for the Live status screen.
+
+**Missed calls.** Home also shows a red **Missed calls** card (`GET /calls/missed`): leads who called and weren't answered, each with a callback follow-up due now (created by the server when the missed or rejected call syncs). It goes away when you call the lead back or log the call.
+
 ## Tools you need (Mac)
 
 | Tool | Notes |
@@ -243,8 +262,10 @@ src/lib/              server address, phone number and workflow rules (tested: n
 src/screens/          Login, Worklist, Lead
 src/components/       buttons, sheets (log call, callback, WhatsApp, qualify), lead actions
 src/call-sync.ts, src/use-call-sync.ts, src/call-permission.ts   call tracking
+src/live-status.ts, src/live-status-native.ts   live status (start after login, stop at logout)
+src/lib/live-status.ts  live status rules and per-brand battery steps (tested)
 src/lib/call-sync.ts  call tracking rules (tested without a device: npm test)
-modules/call-log/     Android module that reads the call log (Kotlin)
+modules/call-log/     Android module (Kotlin): reads the call log; LiveStatusService for live status
 scripts/android.sh    run / apk, using Android Studio's JDK and SDK
 scripts/create-signing-key.sh   creates the release signing key (once ever)
 plugins/with-release-signing.js signs release builds with that key

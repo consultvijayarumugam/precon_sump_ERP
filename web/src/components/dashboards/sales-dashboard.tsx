@@ -1,5 +1,6 @@
 "use client";
 
+import { MissedCallsCard } from "@/components/missed-calls-card";
 import { ConstructionBadge, ConstructionBreakdownCard } from "@/components/construction-breakdown";
 import { IndianRupee, MapPin, Target, TriangleAlert, Trophy } from "lucide-react";
 import Link from "next/link";
@@ -144,6 +145,7 @@ export function SalesDashboard() {
       />
       <DailyQuote />
       <ErrorText error={error} />
+      <MissedCallsCard />
       <MyReminders />
       <KpiRow>
         {data?.revenueThisMonth !== null && (

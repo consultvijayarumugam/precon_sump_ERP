@@ -5,6 +5,7 @@ import { DailyQuoteCard, RemindersCard } from '../components/dashboard-cards';
 import { HeroButton, heroStyles, HomeHero, SectionHead, Tile } from '../components/home-hero';
 import { PeriodReportCard } from '../components/period-report-card';
 import { SiteVisitSheet } from '../components/site-visit';
+import { LiveStatusPill, MissedCallsCard } from '../components/live-and-missed';
 import { ErrorBanner } from '../components/ui';
 import { salesCounts, salesSections, type SalesDashboardData } from '../lib/sales';
 import { useUser } from '../session';
@@ -65,6 +66,8 @@ export function SalesHomeScreen() {
             <ErrorBanner message={error} />
           </View>
         )}
+        <LiveStatusPill />
+        <MissedCallsCard />
         <DailyQuoteCard />
         <RemindersCard />
 

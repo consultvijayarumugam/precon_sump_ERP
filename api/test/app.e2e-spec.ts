@@ -2628,7 +2628,7 @@ describe('Auth and RBAC (e2e)', () => {
     it('stores a call against the logged-in user and matches the lead however its number is written', async () => {
       const id = await taraLead('E2E Sync Match', '9000077001'); // stored without +91; the phone reports it with
       const res = await sync(tara, [call({ durationSeconds: 192 })]).expect(200);
-      expect(res.body).toEqual({ received: 1, stored: 1, duplicates: 0, rejected: 0, matchedToLeads: 1, toLog: [] });
+      expect(res.body).toEqual({ received: 1, stored: 1, duplicates: 0, rejected: 0, matchedToLeads: 1, callbacks: 0, toLog: [] });
 
       const calls = (await http().get(`/api/v1/leads/${id}/device-calls`).set(as(tara)).expect(200)).body;
       expect(calls).toHaveLength(1);
@@ -4040,6 +4040,183 @@ describe('Auth and RBAC (e2e)', () => {
       await http().post('/api/v1/assistant/ask').set(as(t.tara)).send({ text: 'x'.repeat(501), lang: 'en' }).expect(400);
       const ex = (await http().get('/api/v1/assistant/examples?lang=ta').set(as(t.tara)).expect(200)).body;
       expect(ex.examples).toHaveLength(5);
+    });
+  });
+
+  describe('Calls page, missed-call callbacks and the live status board', () => {
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const http = () => request(app.getHttpServer());
+    let admin: string;
+    let tara: string;
+    let kavya: string;
+    let taraId: string;
+    let seq = 0;
+    const leadIds: string[] = [];
+    async function prisma() {
+      const { PrismaService } = await import('./../src/prisma/prisma.service.js');
+      return app.get(PrismaService);
+    }
+    async function taraLead(name: string, phone: string) {
+      const res = await http().post('/api/v1/leads').set(as(admin)).send({ name, phone, source: 'META', assignedToId: taraId }).expect(201);
+      leadIds.push(res.body.id);
+      return res.body.id as string;
+    }
+    const call = (phone: string, direction: string, minutesAgo: number, durationSeconds = 0) => ({
+      deviceCallId: `e2e-ca-${++seq}`,
+      phone,
+      direction,
+      startedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+      durationSeconds,
+    });
+    const sync = (token: string, calls: unknown[]) => http().post('/api/v1/device-calls/sync').set(as(token)).send({ calls }).expect(200);
+    const missed = async (token: string) => (await http().get('/api/v1/calls/missed').set(as(token)).expect(200)).body as { count: number; items: { lead: { id: string } }[] };
+
+    beforeAll(async () => {
+      admin = (await login('admin@precon.local')).body.accessToken;
+      tara = (await login('telecaller@precon.local')).body.accessToken;
+      kavya = (await login('telecaller2@precon.local')).body.accessToken;
+      taraId = (await (await prisma()).user.findUniqueOrThrow({ where: { email: 'telecaller@precon.local' } })).id;
+    });
+    afterAll(async () => {
+      const db = await prisma();
+      await db.deviceCall.deleteMany({ where: { deviceCallId: { startsWith: 'e2e-ca-' } } });
+      await db.lead.deleteMany({ where: { id: { in: leadIds } } });
+      await db.liveStatus.deleteMany({ where: { user: { email: { in: ['telecaller@precon.local', 'telecaller2@precon.local'] } } } });
+    });
+
+    it('a missed call from a lead becomes one callback for its owner, due now, with a notification; calling back clears it', async () => {
+      const leadId = await taraLead('E2E Missed Caller', '9000088001');
+      const before = (await missed(tara)).count;
+      const first = call('+919000088001', 'MISSED', 20);
+      expect((await sync(tara, [first])).body.callbacks).toBe(1);
+
+      const db = await prisma();
+      const followUps = await db.followUp.findMany({ where: { leadId, completedAt: null } });
+      expect(followUps).toHaveLength(1);
+      expect(followUps[0].missedCallId).not.toBeNull();
+      expect(Math.abs(followUps[0].scheduledAt.getTime() - Date.now())).toBeLessThan(60_000);
+      expect(followUps[0].note).toMatch(/^Missed call from the lead at .+\. Call back\.$/);
+      expect(await db.notification.count({ where: { userId: taraId, type: 'MISSED_CALL', leadId } })).toBe(1);
+      const after = await missed(tara);
+      expect(after.count).toBe(before + 1);
+      expect(after.items.some((i) => i.lead.id === leadId)).toBe(true);
+
+      // The same call again, and a second missed call while the first callback is open: no duplicate.
+      expect((await sync(tara, [first, call('+919000088001', 'REJECTED', 10)])).body.callbacks).toBe(0);
+      expect(await db.followUp.count({ where: { leadId, completedAt: null } })).toBe(1);
+
+      // Tara calls the lead back: the callback is done and the count drops.
+      await sync(tara, [call('+919000088001', 'OUTGOING', 5, 40)]);
+      expect(await db.followUp.count({ where: { leadId, completedAt: null } })).toBe(0);
+      expect((await db.followUp.findFirstOrThrow({ where: { leadId } })).outcome).toBe('CONNECTED');
+      expect((await missed(tara)).count).toBe(before);
+    });
+
+    it('no callback when the owner already called back after the missed call', async () => {
+      const leadId = await taraLead('E2E Already Called Back', '9000088002');
+      const res = await sync(tara, [call('+919000088002', 'MISSED', 30), call('+919000088002', 'OUTGOING', 25, 0)]);
+      expect(res.body.callbacks).toBe(0);
+      expect(await (await prisma()).followUp.count({ where: { leadId } })).toBe(0);
+    });
+
+    it('overview, history, agents and analysis: own calls only for a telecaller, everyone for the admin', async () => {
+      const leadId = await taraLead('E2E Analytics Lead', '9000088003');
+      const overview = async (token: string, q = '') => (await http().get(`/api/v1/calls/overview${q}`).set(as(token)).expect(200)).body;
+      const before = (await overview(tara)).totals;
+      await sync(tara, [
+        call('+919000088003', 'OUTGOING', 50, 60),
+        call('+919000088003', 'OUTGOING', 45, 0),
+        call('+919000088003', 'INCOMING', 40, 30),
+        call('+919000088003', 'MISSED', 35),
+      ]);
+      const mine = await overview(tara);
+      expect(mine.seesAll).toBe(false);
+      expect(mine.options).toEqual([expect.objectContaining({ id: taraId })]);
+      expect({
+        calls: mine.totals.calls - before.calls,
+        answered: mine.totals.answered - before.answered,
+        inbound: mine.totals.inbound - before.inbound,
+        outbound: mine.totals.outbound - before.outbound,
+        missed: mine.totals.missed - before.missed,
+        talk: mine.totals.talkSeconds - before.talkSeconds,
+      }).toEqual({ calls: 4, answered: 2, inbound: 2, outbound: 2, missed: 1, talk: 90 });
+      expect(mine.days.at(-1).day).toBe(mine.today);
+
+      // Asking for someone else changes nothing for a telecaller.
+      const kavyaId = (await (await prisma()).user.findUniqueOrThrow({ where: { email: 'telecaller2@precon.local' } })).id;
+      expect((await overview(tara, `?personIds=${kavyaId}`)).totals).toEqual(mine.totals);
+      const asAdmin = await overview(admin);
+      expect(asAdmin.seesAll).toBe(true);
+      expect(asAdmin.totals.calls).toBeGreaterThanOrEqual(mine.totals.calls);
+
+      const history = (await http().get('/api/v1/calls/history?search=E2E%20Analytics&direction=inbound&result=missed').set(as(tara)).expect(200)).body;
+      expect(history.items).toEqual([expect.objectContaining({ direction: 'inbound', result: 'missed', lead: expect.objectContaining({ id: leadId }), person: expect.objectContaining({ id: taraId }) })]);
+      expect((await http().get('/api/v1/calls/history?search=E2E%20Analytics').set(as(kavya)).expect(200)).body.total).toBe(0);
+      expect((await http().get('/api/v1/calls/history?search=9000088003').set(as(tara)).expect(200)).body.total).toBe(4);
+
+      const agents = (await http().get('/api/v1/calls/agents?role=telecaller').set(as(admin)).expect(200)).body;
+      const taraRow = agents.rows.find((r: { id: string }) => r.id === taraId);
+      expect(taraRow).toMatchObject({ role: 'telecaller' });
+      expect(taraRow.calls).toBeGreaterThanOrEqual(4);
+      expect(taraRow.lastSyncAt).not.toBeNull();
+
+      await http().get('/api/v1/calls/history?direction=sideways').set(as(tara)).expect(400);
+    });
+
+    it('analysis: 24 hours, and a lead called more than 3 times with no answer', async () => {
+      const leadId = await taraLead('E2E Never Answers', '9000088004');
+      await sync(tara, [1, 2, 3, 4].map((i) => call('+919000088004', 'OUTGOING', 60 + i, 0)));
+      const analysis = (await http().get('/api/v1/calls/analysis').set(as(tara)).expect(200)).body;
+      expect(analysis.hours).toHaveLength(24);
+      expect(analysis.unreached).toEqual(expect.arrayContaining([expect.objectContaining({ lead: expect.objectContaining({ id: leadId }), calls: 4 })]));
+    });
+
+    it('export: admin only, Excel or CSV, recorded in the account history', async () => {
+      await http().post('/api/v1/calls/export').set(as(tara)).send({ format: 'xlsx' }).expect(403);
+      const xlsx = await http().post('/api/v1/calls/export').set(as(admin)).send({ format: 'xlsx' }).expect(200);
+      expect(xlsx.headers['content-type']).toContain('spreadsheetml');
+      const csv = await http().post('/api/v1/calls/export').set(as(admin)).send({ format: 'csv', table: 'agents' }).expect(200);
+      expect(csv.text.split('\n')[0]).toContain('Answered %');
+      expect(await (await prisma()).userAuditEvent.count({ where: { action: 'CALLS_EXPORTED', createdAt: { gte: new Date(Date.now() - 60_000) } } })).toBeGreaterThanOrEqual(2);
+    });
+
+    it('live status: the phone reports with its own token; admins see it; offline after 5 minutes; off after logout', async () => {
+      const leadId = await taraLead('E2E Live Lead', '9000088005');
+      const started = (await http().post('/api/v1/live/start').set(as(tara)).send({ device: 'E2E phone' }).expect(200)).body;
+      expect(started).toMatchObject({ reportPath: '/live/report', everySeconds: 60 });
+      const report = (body: unknown, token = started.token as string) => http().post('/api/v1/live/report').set('X-Live-Token', token).send(body);
+
+      const since = new Date(Date.now() - 30_000).toISOString();
+      await report({ state: 'ON_CALL', since, leadId }).expect(200);
+      const board = async () => (await http().get('/api/v1/live').set(as(admin)).expect(200)).body;
+      const taraOn = (await board()).people.find((p: { id: string }) => p.id === taraId);
+      expect(taraOn).toMatchObject({ status: 'on_call', statusText: 'On a call', lead: { id: leadId, name: 'E2E Live Lead' }, since, device: 'E2E phone' });
+
+      // A lead Tara can't see is not shown; a phone number is never accepted.
+      const other = (await http().post('/api/v1/leads').set(as(admin)).send({ name: 'E2E Not Taras', phone: '9000088006', source: 'META' }).expect(201)).body.id;
+      leadIds.push(other);
+      await report({ state: 'RINGING', since: new Date().toISOString(), leadId: other }).expect(200);
+      expect((await board()).people.find((p: { id: string }) => p.id === taraId)).toMatchObject({ status: 'ringing', lead: null });
+      await report({ state: 'RINGING', since: new Date().toISOString(), phone: '+919000088006' }).expect(400);
+
+      await report({ state: 'IDLE', since: new Date().toISOString() }).expect(200);
+      const idle = (await board()).people.find((p: { id: string }) => p.id === taraId);
+      expect(idle.status).toBe('idle');
+      expect(idle.lastCallEndedAt).not.toBeNull();
+
+      // No check-in for over 5 minutes.
+      await (await prisma()).liveStatus.update({ where: { userId: taraId }, data: { lastReportAt: new Date(Date.now() - 6 * 60_000) } });
+      expect((await board()).people.find((p: { id: string }) => p.id === taraId).status).toBe('offline');
+
+      // Only admins see the board; the token does nothing else; logging out turns it off.
+      await http().get('/api/v1/live').set(as(tara)).expect(403);
+      await http().get('/api/v1/live').set({ Authorization: `Bearer ${started.token}` }).expect(401);
+      await report({ state: 'IDLE', since: new Date().toISOString() }, 'lst_wrong').expect(401);
+      await http().post('/api/v1/live/report').send({ state: 'IDLE', since: new Date().toISOString() }).expect(401);
+      expect((await http().get('/api/v1/live/me').set(as(tara)).expect(200)).body.status).toBe('offline');
+      await http().delete('/api/v1/live/start').set(as(tara)).expect(200);
+      await report({ state: 'IDLE', since: new Date().toISOString() }).expect(401);
+      expect((await board()).people.find((p: { id: string }) => p.id === taraId).status).toBe('off');
     });
   });
 

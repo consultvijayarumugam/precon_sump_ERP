@@ -1,8 +1,10 @@
 import { linkCalls } from '../workflow/call-link.js';
+import { leadLabel } from '../crm/lead-label.js';
+import { callbackNote, callbacksToMake, isMissed, type SyncedCall } from './missed-calls.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../access-control/authenticated-user.js';
 import { leadScope } from '../crm/lead-scope.js';
-import type { DeviceCallDirection } from '../generated/prisma/client.js';
+import type { DeviceCallDirection, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { businessPeriods } from '../workflow/business-periods.js';
 import type { DeviceCallDto, SyncDeviceCallsDto } from './dto/device-calls.dto.js';
@@ -53,7 +55,7 @@ export class DeviceCallsService {
           deviceCallId: c.deviceCallId,
         })),
         skipDuplicates: true,
-        select: { leadId: true, direction: true, durationSeconds: true, startedAt: true },
+        select: { id: true, leadId: true, direction: true, durationSeconds: true, startedAt: true },
       });
 
       const onLeads = stored.flatMap((c) => (c.leadId ? [{ ...c, leadId: c.leadId }] : []));
@@ -80,7 +82,113 @@ export class DeviceCallsService {
       };
     });
     const { storedCalls, ...counts } = result;
-    return { ...counts, toLog: await this.toLog(user, storedCalls) };
+    const callbacks = await this.missedCalls(user, storedCalls);
+    return { ...counts, callbacks, toLog: await this.toLog(user, storedCalls) };
+  }
+
+  /**
+   * Missed calls from leads. A call back by the lead's owner closes their open missed-call
+   * callbacks on that lead; a missed or rejected call from a lead makes a callback follow-up for
+   * the owner, due now, with a notification, unless the owner already called back since or a
+   * missed-call callback is already open on the lead. Never fails the sync.
+   */
+  private async missedCalls(user: AuthenticatedUser, stored: SyncedCall[], now = new Date()) {
+    try {
+      await this.closeAnsweredCallbacks(user, stored, now);
+      const missed = stored.filter((c) => c.leadId && isMissed(c.direction));
+      if (missed.length === 0) return 0;
+      const leadIds = [...new Set(missed.map((c) => c.leadId!))];
+      const leads = await this.prisma.lead.findMany({
+        where: { id: { in: leadIds } },
+        select: { id: true, name: true, phone: true, status: true, assignedToId: true },
+      });
+      const owners = [...new Set(leads.flatMap((l) => (l.assignedToId ? [l.assignedToId] : [])))];
+      const [outgoing, logged, open] = await Promise.all([
+        this.prisma.deviceCall.groupBy({ by: ['leadId', 'userId'], where: { leadId: { in: leadIds }, userId: { in: owners }, direction: 'OUTGOING' }, _max: { startedAt: true } }),
+        this.prisma.callLog.groupBy({ by: ['leadId', 'callerId'], where: { leadId: { in: leadIds }, callerId: { in: owners } }, _max: { calledAt: true } }),
+        this.prisma.followUp.findMany({ where: { leadId: { in: leadIds }, completedAt: null, missedCallId: { not: null } }, select: { leadId: true } }),
+      ]);
+      const ownerOf = new Map(leads.map((l) => [l.id, l.assignedToId]));
+      const lastOwnerCall = new Map<string, Date>();
+      const keep = (leadId: string | null, who: string, at: Date | null) => {
+        if (!leadId || !at || ownerOf.get(leadId) !== who) return;
+        if (!lastOwnerCall.has(leadId) || lastOwnerCall.get(leadId)! < at) lastOwnerCall.set(leadId, at);
+      };
+      for (const o of outgoing) keep(o.leadId, o.userId, o._max.startedAt);
+      for (const l of logged) keep(l.leadId, l.callerId, l._max.calledAt);
+
+      const todo = callbacksToMake(
+        missed,
+        new Map(leads.map((l) => [l.id, { name: l.name, phone: l.phone, ownerId: l.assignedToId, open: l.status !== 'WON' && l.status !== 'LOST' }])),
+        lastOwnerCall,
+        new Set(open.map((f) => f.leadId)),
+        now,
+      );
+      if (todo.length === 0) return 0;
+      const byLead = new Map(leads.map((l) => [l.id, l]));
+      return await this.prisma.$transaction(async (tx) => {
+        const made = await tx.followUp.createManyAndReturn({
+          data: todo.map((t) => ({ leadId: t.leadId, scheduledAt: now, note: callbackNote(t.startedAt, t.rejected), createdById: user.id, missedCallId: t.missedCallId })),
+          skipDuplicates: true, // the same missed call synced again
+          select: { id: true, leadId: true, missedCallId: true },
+        });
+        const ownerFor = new Map(todo.map((t) => [t.missedCallId, t]));
+        await tx.notification.createMany({
+          data: made.map((f) => {
+            const t = ownerFor.get(f.missedCallId!)!;
+            return {
+              userId: t.ownerId,
+              type: 'MISSED_CALL' as const,
+              leadId: f.leadId,
+              followUpId: f.id,
+              title: `Missed call from ${leadLabel(byLead.get(f.leadId)!)}`,
+              body: callbackNote(t.startedAt, t.rejected),
+            };
+          }),
+          skipDuplicates: true,
+        });
+        await tx.leadActivity.createMany({
+          data: made.map((f) => ({ leadId: f.leadId, userId: user.id, type: 'FOLLOW_UP_CREATED' as const, message: 'Callback added for a missed call from the lead' })),
+        });
+        return made.length;
+      });
+    } catch {
+      return 0; // the calls are stored; a callback that failed is not worth failing the sync for
+    }
+  }
+
+  /** The owner called the lead back (answered or not): their open missed-call callbacks on it are done. */
+  private async closeAnsweredCallbacks(user: AuthenticatedUser, stored: SyncedCall[], now: Date) {
+    const latest = new Map<string, SyncedCall>();
+    for (const c of stored) {
+      if (!c.leadId || c.direction !== 'OUTGOING') continue;
+      const seen = latest.get(c.leadId);
+      if (!seen || seen.startedAt < c.startedAt) latest.set(c.leadId, c);
+    }
+    for (const [leadId, call] of latest) {
+      await this.prisma.followUp.updateMany({
+        where: { leadId, completedAt: null, missedCall: { startedAt: { lte: call.startedAt } }, lead: { assignedToId: user.id } },
+        data: { completedAt: now, outcome: call.durationSeconds > 0 ? 'CONNECTED' : 'NO_ANSWER' },
+      });
+    }
+  }
+
+  /** Open callbacks for missed calls on your leads: the "Missed calls" count on the home screens. */
+  async missedSummary(user: AuthenticatedUser) {
+    const where = { completedAt: null, missedCallId: { not: null }, lead: { assignedToId: user.id } } satisfies Prisma.FollowUpWhereInput;
+    const [count, items] = await Promise.all([
+      this.prisma.followUp.count({ where }),
+      this.prisma.followUp.findMany({
+        where,
+        orderBy: { scheduledAt: 'desc' },
+        take: 20,
+        select: { id: true, scheduledAt: true, note: true, missedCall: { select: { startedAt: true, direction: true } }, lead: { select: { id: true, name: true, phone: true } } },
+      }),
+    ]);
+    return {
+      count,
+      items: items.map((f) => ({ followUpId: f.id, lead: f.lead, missedAt: f.missedCall?.startedAt ?? f.scheduledAt, rejected: f.missedCall?.direction === 'REJECTED', note: f.note })),
+    };
   }
 
   /**

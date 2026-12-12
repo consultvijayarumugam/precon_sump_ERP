@@ -116,3 +116,58 @@ export class ExportTalkTimeDto extends TalkTimeQueryDto {
   @IsIn(['days', 'people', 'calls'])
   table?: 'days' | 'people' | 'calls';
 }
+
+// --- Calls page (analytics) ----------------------------------------------------------------
+
+export class CallsQueryDto extends TalkTimeQueryDto {}
+
+export const CALL_DIRECTION_FILTERS = ['inbound', 'outbound'] as const;
+export const CALL_RESULT_FILTERS = ['answered', 'not_answered', 'missed', 'rejected'] as const;
+
+export class CallHistoryQueryDto extends TalkTimeQueryDto {
+  @ApiPropertyOptional({ enum: CALL_DIRECTION_FILTERS, description: 'inbound = the lead called (answered, missed or rejected); outbound = you called' })
+  @IsOptional()
+  @IsIn(CALL_DIRECTION_FILTERS)
+  direction?: (typeof CALL_DIRECTION_FILTERS)[number];
+
+  @ApiPropertyOptional({ enum: CALL_RESULT_FILTERS })
+  @IsOptional()
+  @IsIn(CALL_RESULT_FILTERS)
+  result?: (typeof CALL_RESULT_FILTERS)[number];
+
+  @ApiPropertyOptional({ description: "Part of the lead's name or phone number" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 50, maximum: 200 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  pageSize?: number;
+}
+
+export class ExportCallsDto extends CallHistoryQueryDto {
+  @ApiProperty({ enum: ['xlsx', 'csv'] })
+  @IsIn(['xlsx', 'csv'])
+  format: 'xlsx' | 'csv';
+
+  @ApiPropertyOptional({
+    enum: ['calls', 'agents', 'days', 'hours', 'unreached'],
+    description: 'CSV holds one table (default: every call). Excel has all of them as sheets.',
+  })
+  @IsOptional()
+  @IsIn(['calls', 'agents', 'days', 'hours', 'unreached'])
+  table?: 'calls' | 'agents' | 'days' | 'hours' | 'unreached';
+}

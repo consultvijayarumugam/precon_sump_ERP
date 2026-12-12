@@ -31,6 +31,7 @@ function RootNavigator() {
         <Stack.Screen name="notifications" options={{ title: 'Notifications' }} />
         <Stack.Screen name="new-lead" options={{ title: 'New lead' }} />
         <Stack.Screen name="call-tracking" options={{ title: 'Call tracking' }} />
+        <Stack.Screen name="live-status" options={{ title: 'Live status' }} />
         <Stack.Screen name="reports" options={{ title: 'Reports' }} />
         <Stack.Screen name="handed-over" options={{ title: 'Handed over' }} />
         <Stack.Screen name="assistant" options={{ title: 'Ask Precon' }} />

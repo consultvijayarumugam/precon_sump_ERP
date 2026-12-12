@@ -1,6 +1,6 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["expo.modules.calllog.CallLogModule"]
+    "modules": ["expo.modules.calllog.CallLogModule", "expo.modules.calllog.LiveStatusModule"]
   }
 }

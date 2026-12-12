@@ -6,6 +6,7 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { DailyQuoteCard, PipelineCard, RemindersCard } from '../components/dashboard-cards';
 import { HeroButton, heroStyles, HomeHero, SectionHead, Tile } from '../components/home-hero';
 import { PeriodReportCard } from '../components/period-report-card';
+import { LiveStatusPill, MissedCallsCard } from '../components/live-and-missed';
 import { ErrorBanner } from '../components/ui';
 import { pipelineRows, type LeadsSummary } from '../lib/dashboard';
 import type { PipelineStage } from '../lib/sales';
@@ -65,6 +66,8 @@ export function TelecallerHomeScreen() {
           <ErrorBanner message={error} />
         </View>
       )}
+      <LiveStatusPill />
+      <MissedCallsCard />
       <DailyQuoteCard />
       <RemindersCard />
       <PeriodReportCard title="My results" />

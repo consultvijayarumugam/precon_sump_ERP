@@ -78,7 +78,7 @@ export function useLeadActions(
     }
     // Saved before leaving the app, so the sheet still opens if Android closes the app mid-call.
     if (canLog) await rememberPlacedCall(user.id, { leadId: lead.id, leadName: leadLabel(lead), placedAt: new Date().toISOString() });
-    markCallPlaced();
+    markCallPlaced(lead.id);
     api(`/leads/${lead.id}/call-attempts`, { method: 'POST' }).then(handlers.onChanged, () => undefined); // never get in the way of the call
     Linking.openURL(`tel:${tel}`).catch(() => ToastAndroid.show('This phone could not open the dialer', ToastAndroid.LONG));
   }

@@ -3,6 +3,8 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { checkCallPermission, firstTimeExplaining } from './call-permission';
 import { consumeCallPlaced, syncCalls } from './call-sync';
+import { firstTimeExplainingLive, keepLiveStatusRunning, phoneStateGranted, startLiveStatus } from './live-status';
+import { liveStatusAvailable } from './live-status-native';
 import { useSession, useUser } from './session';
 
 const RETRY_MS = 60_000;
@@ -13,7 +15,7 @@ const AFTER_CALL_DELAYS_MS = [5_000, 15_000];
 export function useCallSync(enabled = true) {
   const router = useRouter();
   const { api } = useSession();
-  const { user } = useUser();
+  const { user, apiUrl } = useUser();
   const userId = user.id;
 
   useEffect(() => {
@@ -35,13 +37,21 @@ export function useCallSync(enabled = true) {
     };
 
     void (async () => {
-      if ((await checkCallPermission()) === 'denied' && (await firstTimeExplaining()) && alive) router.push('/call-tracking');
-      else if (alive) void sync();
+      if ((await checkCallPermission()) === 'denied' && (await firstTimeExplaining()) && alive) {
+        router.push('/call-tracking'); // live status is explained on a later launch, one screen at a time
+        return;
+      }
+      if (alive) void sync();
+      // Live status: on by itself once "Phone" access is allowed; explained once before asking.
+      if (!alive || !liveStatusAvailable) return;
+      if (await phoneStateGranted()) void startLiveStatus(api, apiUrl);
+      else if ((await firstTimeExplainingLive()) && alive) router.push('/live-status');
     })();
 
     const subscription = AppState.addEventListener('change', (next) => {
       if (next !== 'active') return;
       void sync();
+      void keepLiveStatusRunning(api, apiUrl);
       if (consumeCallPlaced()) for (const delay of AFTER_CALL_DELAYS_MS) later(() => void sync(), delay);
     });
 
@@ -50,5 +60,5 @@ export function useCallSync(enabled = true) {
       subscription.remove();
       for (const timer of timers) clearTimeout(timer);
     };
-  }, [api, userId, router, enabled]);
+  }, [api, apiUrl, userId, router, enabled]);
 }

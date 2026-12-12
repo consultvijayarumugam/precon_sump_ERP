@@ -257,6 +257,7 @@ Then restart the API (`npm run start:dev`). The web app reads the setting from t
 | `reports.view` | Sales and telecaller presets. Reports page with your own numbers, and exports of them |
 | `reports.view_all` | Admin. Reports for everyone (revenue still needs `sales.read_all` or `finance.dashboard`) |
 | `templates.manage` | Admin. Create and edit the WhatsApp message templates |
+| `live.view` | Admin. The Live board (`/live`) and the dashboard's Live now card: who is on a call, ringing, idle or not reporting |
 | `leads.receive_qualified` | Sales preset. Puts the holder in the round-robin for leads telecallers qualify. Not given to admin |
 | `leads.auto_assign` | Puts the holder in the round-robin for incoming leads (telecaller preset). Not given to admin: admin manages the rotation, it doesn't receive leads |
 | `followups.write` | Schedule, reschedule and complete follow-ups on leads you can see |
@@ -640,6 +641,19 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 - **Review and teaching:** refused and "Did you mean" questions are logged (text, language, role, how they were read). Admin → Assistant questions (tag `assistant.review`) shows what Precon understood then and now, and lets the admin pick or type the correct meaning; from then on the same words in any order are read that way. Answered questions are not stored.
 - **Tests:** `api/src/assistant/assistant-phrasings.spec.ts` holds the questions logged on live plus 125+ phrasings in English, formal Tamil, spoken Tamil and Tanglish; add new real phrasings there.
 
+## Calls page, missed calls and the live board
+
+- **Calls** (`/calls`, everyone with `leads.read`): real calls synced from staff phones (call tracking), by India day. Presets Today, Yesterday, Last 7 days, Last 15 days, This month, or any range (up to 93 days). Telecallers and sales see only their own calls; admins (`leads.read_all` or `reports.view_all`) see everyone and filter by role and person. Four tabs:
+  - **Overview:** total calls, answered (count and %), outbound, inbound, missed, talk-time, average per answered call, and calls per day (answered / not answered / missed).
+  - **Call history:** every call (time, lead, person, direction, result, duration, logged outcome) with direction, result and search (lead name or phone); click a lead to open it. 50 a page.
+  - **Agents:** one row per telecaller and salesperson: calls, answered %, inbound, outbound, missed, talk-time, average per answered call, first and last call, last synced.
+  - **Analysis:** calls and answered % by hour of day (busiest hour; best hour to reach leads, from hours with 5+ calls), and leads called more than 3 times in the period that never answered.
+  - **Definitions:** outbound = calls made; inbound = calls from leads, missed and rejected included; answered = a call that lasted more than 0 seconds (either direction); missed = missed or rejected calls from leads. Answered % is of all calls.
+  - **Export** (`reports.export`, admin): Excel (every call, agents, calls per day, by hour, no-answer leads) or one table as CSV. Logged as `CALLS_EXPORTED`.
+- **Missed calls from leads:** when a synced call is a missed or rejected call from a lead, the lead's owner gets a **callback follow-up due now** ("Missed call from the lead at 12 Dec, 3:40 pm. Call back."), an in-app notification, and a red **Missed calls** card on their home screen (web and app) until it's done. One callback per missed call (re-syncing never adds another); none when the lead is closed or unassigned, the call is more than 3 days old, the lead already has an open missed-call callback, or the owner has already called the lead since. The callback closes by itself when the owner's next call to the lead syncs (Connected if answered, else No answer), or when they log an outcome on the lead.
+- **Live board** (`/live`, tag `live.view`, admin preset; also a **Live now** card on the admin dashboard): each telecaller's and salesperson's phone right now: **On a call** (with the lead when the number is one of the user's leads, and a running timer), **Ringing**, **Idle** (time since the last call ended), **Not reporting** (no word from the phone for 5 minutes: phone off, no internet, or battery saving stopped the app), or **Off** (logged out, or not set up on the phone). Updates every 5 seconds without reloading.
+  - **How the phone reports:** after login, the app (telecaller and sales) gets a device token (`POST /live/start`) and starts a foreground service with a permanent "Live status is on" notification. It listens for the phone's call state (needs the Phone permission; the lead on incoming calls also needs Call logs) and sends only `{state, since, leadId?}` to `POST /live/report`, on each change and every 60 seconds. Numbers that aren't the user's leads never leave the phone. Nothing is recorded. The token can only report status; logout (`DELETE /live/start`) turns it off on the server and stops the service. Outgoing calls count as "On a call" from when the number is dialled (Android doesn't say when the other side answers).
+
 ## API endpoints (prefix `/api/v1`)
 
 | Method | Path                     | Access                 | Purpose |
@@ -720,6 +734,17 @@ WhatsApp's free `wa.me` links can only carry text, so files go out as **links in
 | GET    | `/leads/:id/call-attempts` | `leads.read`         | Times Call was tapped, newest first |
 | GET    | `/device-calls/lead-numbers` | `leads.read`       | `{leads:[{id, phone}]}`: the only numbers the mobile app looks for in the phone's call log; leads you can see. Also the sync heartbeat: each call stamps your "Last synced" (the app only asks while call tracking is on) |
 | POST   | `/device-calls/sync`     | `leads.read`           | `{calls:[{deviceCallId, phone, direction, startedAt, durationSeconds, leadId?}]}` (up to 200) → `{received, stored, duplicates, rejected, matchedToLeads, toLog}`. `toLog`: answered incoming calls on your open leads from the last 2 days with no outcome logged since, one per lead (the app asks "How did the call go?" for each). Always stored as your own calls; re-sending a call stores it once; `leadId` counts only if you can see that lead and the number is on it |
+| GET    | `/calls/overview`        | `leads.read`           | `from`, `to` (India days, default this month, up to 93), `role` (all\|telecaller\|sales), `personIds` (admins only; others always get their own) → `{from, to, today, seesAll, options, totals, days}`. Totals: `calls, answered, inbound, outbound, missed, talkSeconds, answeredPct, avgTalkSeconds` |
+| GET    | `/calls/history`         | `leads.read`           | Same filters plus `direction` (inbound\|outbound), `result` (answered\|not_answered\|missed\|rejected), `search` (lead name or phone digits), `page`, `pageSize` (≤200) → `{total, items:[{id, startedAt, direction, result, durationSeconds, lead, person, outcome}]}` |
+| GET    | `/calls/agents`          | `leads.read`           | Same filters → one row per person with the totals above, `firstCallAt`, `lastCallAt`, `lastSyncAt` |
+| GET    | `/calls/analysis`        | `leads.read`           | Same filters → `{hours (24 rows), highlights: {busiest, bestToReach}, unreached: [{lead, stage, owner, calls, lastAt}]}` (more than 3 calls made, none answered) |
+| POST   | `/calls/export`          | `reports.export`       | `{format: xlsx\|csv, table?: calls\|agents\|days\|hours\|unreached, from?, to?, role?, personIds?}`. Logged as `CALLS_EXPORTED` |
+| GET    | `/calls/missed`          | `leads.read`           | Your open missed-call callbacks: `{count, items:[{followUpId, lead, missedAt, rejected, note}]}` |
+| POST   | `/live/start`            | `leads.read`           | `{device?}` → `{token, reportPath: "/live/report", everySeconds: 60}`. Turns live status on for you and issues a new device token (the old one stops working) |
+| DELETE | `/live/start`            | `leads.read`           | Turns it off (logout): forgets the token |
+| POST   | `/live/report`           | public, `X-Live-Token` header | `{state: IDLE\|RINGING\|ON_CALL, since, leadId?}`. 401 for a missing, unknown or switched-off token. `leadId` is kept only if the user can see that lead; there is no phone-number field |
+| GET    | `/live/me`               | `leads.read`           | Your own status as the board shows it |
+| GET    | `/live`                  | `live.view`            | The board: `{serverTime, offlineAfterSeconds, counts, people:[{id, fullName, role, status (on_call\|ringing\|idle\|offline\|off), statusText, since, lead, lastReportAt, lastCallEndedAt, device}]}` |
 | GET    | `/talk-time`             | `leads.read_all` or `reports.view_all` | Talk-time by India day: `from`, `to` (default this month, stops at today, up to 93 days), `role` (all\|telecaller\|sales), `personIds`. Per person per day: talk-time, calls, connected, average per connected call, first/last call; daily and per-person totals; `lastSyncAt` and `flag` (`tracking_off`: outcomes saved from the app today but the phone hasn't synced; `never`; `not_today`); `pendingByDay` |
 | GET    | `/talk-time/calls`       | `leads.read_all` or `reports.view_all` | `userId`, `date`: that person's synced calls that day (lead, time, direction, duration, outcome) |
 | POST   | `/talk-time/export`      | `reports.export`       | `{format, table?: days\|people\|calls, from?, to?, role?, personIds?}`. Excel holds all three as sheets. Logged as `TALK_TIME_EXPORTED` |
@@ -840,6 +865,8 @@ Interactive docs: `http://localhost:4000/api/docs`.
 |------|-------|---------------|
 | `/` Dashboard | logged in | Lead counts, pipeline breakdown, follow-ups due today and overdue, recent leads |
 | `/leads` | `leads.read` | Filterable lead list. Filters live in the URL, e.g. `/leads?status=QUOTED` |
+| `/calls` | `leads.read` | Calls: Overview, Call history, Agents, Analysis; your own calls, or everyone's for admins; export with `reports.export` |
+| `/live` | `live.view` | Live board: who is on a call (lead, timer), ringing, idle, not reporting; updates by itself |
 | `/leads/quick-add` | `leads.quick_add` | Log WhatsApp enquiries fast: phone (+ optional name, first message), Enter, next. Shows who each went to, a WhatsApp button, today's count and split |
 | `/leads/new` | `leads.write` | Create a lead. The salesperson picker appears only with `leads.assign` |
 | `/leads/:id` | `leads.read` | Details, edit, pipeline buttons, follow-ups (schedule and record outcome) |

@@ -1,5 +1,7 @@
 "use client";
 
+import { LiveCard } from "@/components/live-board";
+import { MissedCallsCard } from "@/components/missed-calls-card";
 import { ConstructionBreakdownCard } from "@/components/construction-breakdown";
 import {
   AlarmClock,
@@ -565,6 +567,9 @@ export function CeoDashboard() {
       </section>
 
       <DailyQuote />
+
+      <MissedCallsCard />
+      {can(TAGS.LIVE_VIEW) && <LiveCard />}
 
       <ErrorText error={error} />
       {!data && !error && <p className="text-sm text-[var(--ps-ink-3)]">Loading today&apos;s numbers…</p>}

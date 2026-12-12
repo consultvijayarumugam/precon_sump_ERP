@@ -5,6 +5,8 @@ import { readCallLog } from './call-log-native';
 import { CallUpload, LeadNumber, mergePrompts, OutcomePrompt, runCallSync, SyncState } from './lib/call-sync';
 import { telNumber } from './lib/phone';
 import type { RequestOptions } from './api';
+import { emitLeadsChanged } from './data-events';
+import { markLiveLead, shareLeadNumbers } from './live-status';
 
 type Api = <T>(path: string, options?: RequestOptions) => Promise<T>;
 
@@ -37,13 +39,19 @@ async function run(api: Api, userId: string): Promise<SyncResult> {
       now: Date.now,
       loadState: () => getSyncState(userId),
       saveState: (state) => SecureStore.setItemAsync(stateKey(userId), JSON.stringify(state)),
-      fetchLeads: async () => (await api<{ leads: LeadNumber[] }>('/device-calls/lead-numbers')).leads,
+      fetchLeads: async () => {
+        const leads = (await api<{ leads: LeadNumber[] }>('/device-calls/lead-numbers')).leads;
+        shareLeadNumbers(leads); // live status recognises these numbers' calls
+        return leads;
+      },
       readCalls: readCallLog,
       post: (calls: CallUpload[]) => api<{ stored: number; toLog?: OutcomePrompt[] }>('/device-calls/sync', { method: 'POST', body: { calls } }),
       toE164: telNumber,
       sent,
     });
     if (result.toLog.length) await addPrompts(userId, result.toLog);
+    // New calls can add missed-call callbacks or close them: open screens show it now.
+    if (result.stored > 0) emitLeadsChanged();
     return { status: 'done', stored: result.stored, found: result.found, toLog: result.toLog };
   } catch (err) {
     return { status: 'failed', message: err instanceof Error ? err.message : 'Could not sync calls.' };
@@ -58,9 +66,10 @@ export function syncCalls(api: Api, userId: string): Promise<SyncResult> {
   return running;
 }
 
-/** Called when the app opens the dialer, so the return to the app knows to look for the finished call. */
-export function markCallPlaced() {
+/** Called when the app opens the dialer, so the return to the app knows to look for the finished call (and live status knows whose call it is). */
+export function markCallPlaced(leadId?: string) {
   callPlaced = true;
+  markLiveLead(leadId);
 }
 
 export function consumeCallPlaced() {

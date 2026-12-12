@@ -29,6 +29,8 @@ export interface DateRange {
 export const PRESETS = [
   { key: "today", label: "Today" },
   { key: "yesterday", label: "Yesterday" },
+  { key: "last7", label: "Last 7 days" },
+  { key: "last15", label: "Last 15 days" },
   { key: "week", label: "This week" },
   { key: "month", label: "This month" },
   { key: "lastMonth", label: "Last month" },
@@ -46,6 +48,9 @@ export const DEFAULT_PRESETS: PresetKey[] = ["today", "week", "month", "lastMont
 /** The day-by-day reports (site visits, talk-time): recent days, no open-ended ranges. */
 export const DAY_REPORT_PRESETS: PresetKey[] = ["today", "yesterday", "week", "month", "lastMonth"];
 
+/** The Calls page: recent days, counted back from today (India time). */
+export const CALLS_PRESETS: PresetKey[] = ["today", "yesterday", "last7", "last15", "month"];
+
 export const ALL_TIME: DateRange = { preset: "all" };
 
 /** The days a preset covers, in India time (weeks start on Monday). */
@@ -59,6 +64,11 @@ export function presetRange(key: PresetKey, now = indiaNow()): DateRange {
     case "yesterday": {
       const y1 = new Date(y, m, now.getDate() - 1);
       return { preset: key, from: d(y1), to: d(y1) };
+    }
+    case "last7":
+    case "last15": {
+      const start = new Date(y, m, now.getDate() - (key === "last7" ? 6 : 14));
+      return { preset: key, from: d(start), to: d(now) };
     }
     case "week": {
       const monday = new Date(y, m, now.getDate() - ((now.getDay() + 6) % 7));
